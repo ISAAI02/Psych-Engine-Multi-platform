@@ -128,18 +128,9 @@ class VisualsSettingsSubState extends BaseOptionsMenu
 		addOption(option);
 		option.onChange = onChangeFPSCounter;
 
-		#if (!mobile && !winrt)
+		#if (native && !winrt)
 		var option:Option = new Option('VSync',
 			'If checked, enables VSync to reduce screen tearing (may add slight input delay).',
-			'vsync',
-			BOOL);
-		addOption(option);
-		option.onChange = onChangeVSync;
-		#end
-
-		#if native
-		var option:Option = new Option('VSync',
-			'If checked, Enables VSync fixing any screen tearing at the cost of capping the FPS to screen refresh rate.\n(Must restart the game to have an effect)',
 			'vsync',
 			BOOL);
 		option.onChange = onChangeVSync;
@@ -309,15 +300,14 @@ class VisualsSettingsSubState extends BaseOptionsMenu
 			Main.fpsVar.visible = ClientPrefs.data.showFPS;
 	}
 
-	#if (!mobile && !winrt)
+	#if (native && !winrt)
 	function onChangeVSync()
 	{
-		ClientPrefs.applyVSync(ClientPrefs.data.vsync);
-	}
-	#end
-
-	#if native
-	function onChangeVSync()
+		#if mobile
 		lime.app.Application.current.window.vsync = ClientPrefs.data.vsync;
+		#else
+		ClientPrefs.applyVSync(ClientPrefs.data.vsync);
+		#end
+	}
 	#end
 }
