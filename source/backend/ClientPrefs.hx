@@ -21,6 +21,9 @@ import states.TitleState;
 	public var gameOverVibration:Bool = false;
 	public var hapticsMode:String = "All";
 	public var hapticsIntensity:Float = 1.0;
+	#if winrt
+	public var gripVibrationIntensity:Float = 1.0;
+	#end
 	public var bluetoothAutoOffset:Bool = true;
 	public var bluetoothAutoDetect:Bool = true;
 	public var bluetoothOffset:Int = 0;
