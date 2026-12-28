@@ -13,7 +13,9 @@ import states.TitleState;
 import crowplexus.iris.Iris;
 import psychlua.HScript.HScriptInfos;
 #end
+#if mobile
 import mobile.backend.MobileScaleMode;
+#end
 import openfl.events.KeyboardEvent;
 import lime.system.System as LimeSystem;
 
@@ -156,6 +158,10 @@ class Main extends Sprite
 		#if mobile
 		FlxG.signals.postGameStart.addOnce(() -> {
 			FlxG.scaleMode = new MobileScaleMode();
+		});
+		#elseif !winrt
+		FlxG.signals.postGameStart.addOnce(() -> {
+			FlxG.scaleMode = new backend.DesktopScaleMode();
 		});
 		#end
 		addChild(new FlxGame(game.width, game.height, #if COPYSTATE_ALLOWED !CopyState.checkExistingFiles() ? CopyState : #end game.initialState, game.framerate, game.framerate, game.skipSplash, game.startFullscreen));

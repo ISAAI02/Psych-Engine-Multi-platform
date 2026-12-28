@@ -32,7 +32,12 @@ class VideoSprite extends FlxSpriteGroup {
 		waiting = isWaiting;
 		if(!waiting)
 		{
+			#if winrt
+			cover = new FlxSprite().makeGraphic(1, 1, FlxColor.TRANSPARENT);
+			cover.visible = false;
+			#else
 			cover = new FlxSprite().makeGraphic(1, 1, FlxColor.BLACK);
+			#end
 			cover.scale.set(FlxG.width + 100, FlxG.height + 100);
 			cover.screenCenter();
 			cover.scrollFactor.set();

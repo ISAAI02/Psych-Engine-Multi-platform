@@ -186,8 +186,8 @@ class TitleState extends MusicBeatState
 		titleText.animation.play('idle');
 		titleText.updateHitbox();
 
-		blackScreen = new FlxSprite().makeGraphic(1, 1, FlxColor.BLACK);
-		blackScreen.scale.set(FlxG.width, FlxG.height);
+		blackScreen = new FlxSprite(-50, -50).makeGraphic(1, 1, FlxColor.BLACK);
+		blackScreen.scale.set(FlxG.width + 100, FlxG.height + 100);
 		blackScreen.updateHitbox();
 		credGroup.add(blackScreen);
 
