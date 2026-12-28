@@ -69,9 +69,9 @@
 	<set name="BUILD_DIR" value="export/release" unless="debug" />
 	<set name="BUILD_DIR" value="export/32bit" if="32bits" />
 
-	<classpath name="source_uwp" if="winrt" />
-	<classpath name="source_android" if="android" />
 	<classpath name="source" />
+	<classpath name="source_android" if="android" />
+	<classpath name="source_uwp" if="winrt" />
 	<template path="templates" if="android" />
 	<template path="templates_uwp" if="winrt" />
 
