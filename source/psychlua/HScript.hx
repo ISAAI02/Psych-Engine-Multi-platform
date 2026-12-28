@@ -182,7 +182,9 @@ class HScript extends Iris
 		#if flxanimate
 		set('FlxAnimate', FlxAnimate);
 		#end
+		#if funkin_modchart
 		set('ModchartManager', modchart.Manager);
+		#end
 
 		// Functions & Variables
 		set('setVar', function(name:String, value:Dynamic) {
