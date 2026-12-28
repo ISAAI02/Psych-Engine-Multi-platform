@@ -1,0 +1,189 @@
+name: Xbox Series UWP Build & Release
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  HAXE_VERSION: 4.3.6
+
+jobs:
+  build-uwp-xbox:
+    name: UWP x64 (Xbox Series X|S)
+    runs-on: windows-2022
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Ensure Visual Studio UWP C++ Store Tools
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = (& $vswhere -latest -products * -property installationPath) | Select-Object -First 1
+          Write-Host "Visual Studio Path: $vsPath"
+          $storeLibs = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\lib\x64\store" -ErrorAction SilentlyContinue
+          if (-not $storeLibs) {
+            Write-Host "Installing Visual Studio C++ UWP tools..."
+            $installer = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vs_installer.exe"
+            $proc = Start-Process -FilePath $installer -ArgumentList @(
+              "modify",
+              "--installPath", "`"$vsPath`"",
+              "--add", "Microsoft.VisualStudio.Component.UWP.VC.Tools",
+              "--add", "Microsoft.VisualStudio.ComponentGroup.UWP.VC",
+              "--quiet",
+              "--norestart"
+            ) -Wait -PassThru
+            Write-Host "VS Installer exited with code $($proc.ExitCode)"
+          } else {
+            Write-Host "Found UWP C++ Store libraries: $($storeLibs.FullName -join ', ')"
+          }
+
+      - name: Setup Haxe ${{ env.HAXE_VERSION }}
+        uses: krdlab/setup-haxe@master
+        with:
+          haxe-version: ${{ env.HAXE_VERSION }}
+
+      - name: Configure Haxelib Directory
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path "C:\haxelib" | Out-Null
+          haxelib setup "C:\haxelib"
+
+      - name: Restore Haxelib & Rebuilt WinRT64 Static Libraries Cache
+        id: cache-haxelib
+        uses: actions/cache/restore@v4
+        with:
+          path: C:\haxelib
+          key: uwp-haxelib-winrt64-v2-${{ hashFiles('setup/windows-uwp.bat', 'setup/patch-uwp-toolchain.ps1') }}
+          restore-keys: |
+            uwp-haxelib-winrt64-v2-
+
+      - name: Install Haxelibs & Patch UWP Toolchain
+        if: steps.cache-haxelib.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          if ((Test-Path "C:\haxelib\lime") -and (Test-Path "C:\haxelib\hxcpp")) {
+            Write-Host "Restored partial Haxelib cache; resetting tracked git files before re-applying toolchain patches..."
+            foreach ($lib in @("lime", "hxcpp", "linc_luajit")) {
+              $gitDir = "C:\haxelib\$lib\git"
+              if (Test-Path (Join-Path $gitDir ".git")) {
+                & git -C $gitDir checkout -- .
+              }
+            }
+            Get-ChildItem "C:\haxelib\lime" -Recurse -Filter "liblime-19.lib" -ErrorAction SilentlyContinue | Remove-Item -Force
+            powershell -NoProfile -ExecutionPolicy Bypass -File "setup\patch-uwp-toolchain.ps1"
+            if ($LASTEXITCODE -ne 0) { throw "patch-uwp-toolchain.ps1 failed ($LASTEXITCODE)" }
+          } else {
+            & cmd /c "call setup\windows-uwp.bat"
+            if ($LASTEXITCODE -ne 0) { throw "windows-uwp.bat failed ($LASTEXITCODE)" }
+          }
+
+      - name: Build Lime Static Library for WinRT64 (Xbox Series UWP)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $limePathRaw = (& haxelib path lime) | Where-Object { $_ -and -not $_.StartsWith("-") -and (Test-Path $_) } | Select-Object -First 1
+          $limeRoot = $limePathRaw
+          while ($limeRoot -and -not (Test-Path (Join-Path $limeRoot "haxelib.json"))) {
+            $limeRoot = Split-Path $limeRoot -Parent
+          }
+          $winrtNdllLib = Join-Path $limeRoot "ndll\WinRT64\liblime-19.lib"
+          $winrtLibDir = Join-Path $limeRoot "lib\WinRT64"
+
+          if (-not (Test-Path $winrtNdllLib)) {
+            Write-Host "Building liblime-19.lib for WinRT64..."
+            Push-Location (Join-Path $limeRoot "project")
+            $logFile = Join-Path $env:RUNNER_TEMP "lime_winrt64_build.log"
+            & cmd /c "haxelib run hxcpp Build.xml -Dwinrt -DHXCPP_M64 -Dstatic_link 2>&1" | Tee-Object -FilePath $logFile
+            $exitCode = $LASTEXITCODE
+            Pop-Location
+            if ($exitCode -ne 0) {
+              Get-Content $logFile | Select-String -Pattern "error |Error:|fatal |LNK" | Select-Object -First 15 | ForEach-Object {
+                Write-Host "::error::$($_.Line)"
+              }
+              throw "Failed building Lime WinRT64 static library (exit $exitCode)"
+            }
+          } else {
+            Write-Host "Using cached $winrtNdllLib"
+          }
+
+          if (-not (Test-Path $winrtNdllLib)) {
+            throw "Expected static library not found at $winrtNdllLib"
+          }
+
+          New-Item -ItemType Directory -Force -Path $winrtLibDir | Out-Null
+          Copy-Item -Force (Join-Path $limeRoot "ndll\WinRT64\*") $winrtLibDir
+          Write-Host "Verified WinRT64 static libraries in both ndll/WinRT64 and lib/WinRT64"
+
+      - name: Save Haxelib & WinRT64 Static Libraries Cache
+        if: steps.cache-haxelib.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: C:\haxelib
+          key: uwp-haxelib-winrt64-v2-${{ hashFiles('setup/windows-uwp.bat', 'setup/patch-uwp-toolchain.ps1') }}
+
+      - name: Cache Compiled HXCPP Game Objects
+        uses: actions/cache@v4
+        with:
+          path: export/release/winrt/obj
+          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'templates/winrt/**', 'setup/patch-hxcpp-sys.ps1') }}
+          restore-keys: |
+            uwp-psych-obj-v2-
+
+      - name: Patch HXCPP WinRT Sys.cpp Heap Overrun
+        shell: pwsh
+        run: |
+          powershell -NoProfile -ExecutionPolicy Bypass -File "setup\patch-hxcpp-sys.ps1"
+
+      - name: Compile Psych Engine UWP (WinRT64)
+        shell: pwsh
+        run: |
+          $logFile = Join-Path $env:RUNNER_TEMP "psych_uwp_build.log"
+          & cmd /c "haxelib run lime build windows -winrt -static -64 -release -D winrt 2>&1" | Tee-Object -FilePath $logFile
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            Get-Content $logFile | Select-String -Pattern "\.hx:|error |Error:|fatal |LNK" | Select-Object -Last 20 | ForEach-Object {
+              Write-Host "::error::$($_.Line)"
+            }
+            throw "Lime UWP build failed with code $exitCode"
+          }
+
+      - name: Package & Sign Xbox Series UWP (.appx + Credentials)
+        shell: pwsh
+        run: |
+          $manifestVer = "1.0.4.$($env:GITHUB_RUN_NUMBER)"
+          powershell -NoProfile -ExecutionPolicy Bypass -File "setup\package-uwp.ps1" -ManifestVersion $manifestVer
+
+      - name: Upload Xbox Series UWP Package Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: PsychEngine-UWP-XboxSeries-x64
+          path: export/uwp-xbox/**
+          if-no-files-found: error
+
+      - name: Publish Dev Release
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          name: "Xbox Series UWP Build (${{ github.sha }})"
+          tag_name: "uwp-${{ github.run_number }}"
+          prerelease: true
+          body: |
+            ## FNF: Psych Engine 1.0.4 — UWP Edition (Xbox Series X|S & Windows 10/11)
+            - **Paquete principal para Xbox Dev Mode**: `FNF-PsychEngine-UWP_1.0.4.0_x64.appx`
+            - **Dependencia Xbox Device Portal**: `Microsoft.VCLibs.x64.14.00.appx`
+            - **Credenciales de firma**: `PsychEngineUWP_Key.pfx` / `PsychEngineUWP_Key.cer` (Password: `psychengine`)
+            - **Mods por USB**: Crea la carpeta `xbox/mods` en tu memoria USB y coloca dentro las carpetas de tus mods (`<USB>:/xbox/mods/<NombreDelMod>`).
+            - **Novedades**: Videos nativos Xbox con API `hxvlc` (`FlxVideoSprite` / `FlxVideo`), remapeo completo de botones del mando Xbox, contador FPS visible y soporte real de **120 FPS** (60 FPS por defecto).
+          files: |
+            export/uwp-xbox/FNF-PsychEngine-UWP_1.0.4.0_x64.appx
+            export/uwp-xbox/Dependencies/x64/Microsoft.VCLibs.x64.14.00.appx
+            export/uwp-xbox/PsychEngineUWP_Key.cer
+            export/uwp-xbox/PsychEngineUWP_Key.pfx
+            export/uwp-xbox/CREDENTIALS.md

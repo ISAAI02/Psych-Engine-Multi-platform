@@ -1,0 +1,71 @@
+name: PC Build
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  buildLinux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4.1.7
+      - uses: krdlab/setup-haxe@master
+        with:
+          haxe-version: 4.3.4
+      - name: Install Haxelib
+        run: |
+          sudo apt-get install -y libvlc-dev libvlccore-dev
+          haxelib setup ~/haxelib
+          chmod +x ./setup/pc-unix.sh
+          sh ./setup/pc-unix.sh
+      - name: Compile
+        run: haxelib run lime build Project.xml linux --app-version="1.0.4-${{ github.run_id }}" -D officialBuild
+      - name: Publish Artifact
+        uses: actions/upload-artifact@v4.3.4
+        with:
+          name: linuxBuild
+          path: export/release/linux/bin
+
+  buildWindows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4.1.7
+      - uses: krdlab/setup-haxe@master
+        with:
+          haxe-version: 4.3.4
+      - name: Install Haxelib
+        run: |
+          haxelib setup C:/haxelib
+          call setup\pc-windows.bat < nul
+        shell: cmd
+      - name: Compile
+        run: haxelib run lime build windows --app-version="1.0.4-${{ github.run_id }}" -D officialBuild
+      - name: Publish Artifact
+        uses: actions/upload-artifact@v4.3.4
+        with:
+          name: windowsBuild
+          path: export/release/windows/bin
+
+  buildMac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4.1.7
+      - uses: krdlab/setup-haxe@master
+        with:
+          haxe-version: 4.3.4
+      - name: Install Haxelib
+        run: |
+          haxelib setup ~/haxelib
+          chmod +x ./setup/pc-unix.sh
+          sh ./setup/pc-unix.sh
+          python3 -c "import pathlib; p=pathlib.Path.home()/'haxelib/hxcpp/4,3,2/project/thirdparty/zlib-1.2.11/zutil.h'; s=p.read_text(); p.write_text(s.replace('#        define fdopen(fd,mode) NULL', '/* fdopen macro disabled for Xcode 16.4 */'))"
+      - name: Compile
+        run: haxelib run lime build mac --app-version="1.0.4-${{ github.run_id }}" -D officialBuild
+      - name: Publish Artifact
+        uses: actions/upload-artifact@v4.3.4
+        with:
+          name: macBuild
+          path: export/release/macos/bin
