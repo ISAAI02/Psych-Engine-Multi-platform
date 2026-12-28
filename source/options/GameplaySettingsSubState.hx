@@ -51,6 +51,7 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 			BOOL);
 		addOption(option);
 
+		#if (FEATURE_HAPTICS || winrt)
 		var option:Option = new Option('Game Over Vibration',
 			"If checked, your device will vibrate at game over.",
 			'gameOverVibration',
@@ -77,6 +78,7 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 		option.decimals = 1;
 		option.onChange = () -> HapticUtil.vibrate(0.0, 0.04, 0.7, 0.8, true);
 		addOption(option);
+		#end
 
 		var option:Option = new Option('Sustains as One Note',
 			"If checked, Hold Notes can't be pressed if you miss,\nand count as a single Hit/Miss.\nUncheck this if you prefer the old Input System.",
@@ -158,9 +160,17 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 	function onChangeAutoPause()
 		FlxG.autoPause = ClientPrefs.data.autoPause;
 
+	#if (FEATURE_HAPTICS || winrt)
 	function onChangeVibration()
 	{
 		if(ClientPrefs.data.gameOverVibration)
+		{
+			#if winrt
+			HapticUtil.vibrate(0.0, 0.35, 0.85, 0.7, false, true);
+			#else
 			lime.ui.Haptic.vibrate(0, 500);
+			#end
+		}
 	}
+	#end
 }

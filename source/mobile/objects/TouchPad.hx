@@ -138,7 +138,12 @@ class TouchPad extends MobileInputManager implements IMobileControls
 			case NONE: // nothing
 		}
 
+		#if mobile
 		alpha = ClientPrefs.data.controlsAlpha;
+		#else
+		alpha = 0;
+		visible = false;
+		#end
 		scrollFactor.set();
 		updateTrackedButtons();
 

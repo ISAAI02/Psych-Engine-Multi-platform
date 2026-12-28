@@ -243,10 +243,11 @@ class Controls
 	@:noCompletion
 	private function get_mobileC():Bool
 	{
+		#if mobile
 		if (ClientPrefs.data.controlsAlpha >= 0.1)
 			return true;
-		else
-			return false;
+		#end
+		return false;
 	}
 
 	// IGNORE THESE/ karim: no.
