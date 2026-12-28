@@ -27,7 +27,7 @@ class CustomFadeTransition extends FlxSubState {
 			cameras = [cam];
 		}
 		var camZoom:Float = (camera != null) ? Math.max(camera.zoom, 0.001) : 1.0;
-		var width:Int = Std.int(FlxG.width / camZoom) + 20;
+		var width:Int = Std.int(FlxG.width / camZoom) + 100;
 		var height:Int = Std.int(FlxG.height / camZoom);
 		transGradient = FlxGradient.createGradientFlxSprite(1, height, (isTransIn ? [0x0, FlxColor.BLACK] : [FlxColor.BLACK, 0x0]));
 		transGradient.scale.x = width;

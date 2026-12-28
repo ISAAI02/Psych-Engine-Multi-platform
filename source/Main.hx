@@ -159,10 +159,6 @@ class Main extends Sprite
 		FlxG.signals.postGameStart.addOnce(() -> {
 			FlxG.scaleMode = new MobileScaleMode();
 		});
-		#elseif !winrt
-		FlxG.signals.postGameStart.addOnce(() -> {
-			FlxG.scaleMode = new backend.DesktopScaleMode();
-		});
 		#end
 		addChild(new FlxGame(game.width, game.height, #if COPYSTATE_ALLOWED !CopyState.checkExistingFiles() ? CopyState : #end game.initialState, game.framerate, game.framerate, game.skipSplash, game.startFullscreen));
 

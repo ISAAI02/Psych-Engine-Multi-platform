@@ -68,7 +68,7 @@ class PauseSubState extends MusicBeatSubstate
 		FlxG.sound.list.add(pauseMusic);
 
 		var bg:FlxSprite = new FlxSprite().makeGraphic(1, 1, FlxColor.BLACK);
-		bg.scale.set(FlxG.width + 20, FlxG.height + 20);
+		bg.scale.set(FlxG.width + 100, FlxG.height + 100);
 		bg.updateHitbox();
 		bg.screenCenter();
 		bg.alpha = 0;
