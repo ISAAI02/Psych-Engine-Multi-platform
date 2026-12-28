@@ -1,7 +1,6 @@
 package modchart.backend.graphics.renderers;
 
 import flixel.math.FlxMath;
-import objects.SustainSplash;
 
 using flixel.util.FlxColorTransformUtil;
 
@@ -165,30 +164,6 @@ final class ArrowRenderer extends BaseRenderer<FlxSprite> {
 			arrowPosition.y += BaseRenderer.noteScriptOffsetY(note);
 		}
 		var visualAngleZ = output.visuals.angleZ;
-		if (Std.isOfType(arrow, SustainSplash)) {
-			final directionData = _directionData;
-			directionData.player = player;
-			directionData.lane = arrowData.lane;
-			final originX = Adapter.instance.getDefaultReceptorX(arrowData.lane, player) + Manager.ARROW_SIZEDIV2;
-			final originY = Adapter.instance.getDefaultReceptorY(arrowData.lane, player) + Manager.ARROW_SIZEDIV2;
-			_directionInput.setTo(originX, originY, 0);
-			directionData.hitTime = songPos;
-			directionData.sourceTime = songPos;
-			directionData.strumTime = songPos;
-			directionData.sampleTime = songPos;
-			directionData.distance = 0;
-			final start = parent.getNotePathInto(_directionInput, directionData, _directionOutput, _directionPos, _directionVisuals, 0, false);
-			final startX = start.pos.x;
-			final startY = start.pos.y;
-			_directionInput.setTo(originX, originY, 0);
-			directionData.hitTime = songPos + 10;
-			directionData.sourceTime = songPos + 10;
-			directionData.strumTime = songPos + 10;
-			directionData.sampleTime = songPos + 10;
-			directionData.distance = 10;
-			final end = parent.getNotePathInto(_directionInput, directionData, _directionOutput, _directionPos, _directionVisuals, 0, false);
-			visualAngleZ += holdDirectionAngle(end.pos.x - startX, end.pos.y - startY, Adapter.instance.getDownscroll());
-		}
 
 		// internal mods
 		if (orient != 0) {

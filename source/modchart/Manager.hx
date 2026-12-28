@@ -737,10 +737,6 @@ final class Manager extends FlxBasic
 
 	private function shouldRenderModchart():Bool
 	{
-		final state = PlayState.instance;
-		if (state != null && (!state.modchartManagerEnabled || !state.modchartControlsStrumRender))
-			return false;
-
 		return Config.RENDER_ARROW_PATHS || __hasExtraPlayfields() || (__renderRequested && __hasRenderableModchartContent) || __hasRenderableEvents();
 	}
 
