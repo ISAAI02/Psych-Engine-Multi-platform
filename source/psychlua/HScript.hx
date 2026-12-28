@@ -630,6 +630,19 @@ class CustomInterp extends crowplexus.hscript.Interp
 			return null;
 		}
 		#end
+		if (funcToRun == 'makeGraphic' && Std.isOfType(o, flixel.FlxSprite) && args != null && args.length >= 2) {
+			var w:Int = Std.int(args[0]);
+			var h:Int = Std.int(args[1]);
+			if (w == FlxG.width && h == FlxG.height) {
+				var spr:flixel.FlxSprite = cast o;
+				var col:Int = (args.length >= 3 && args[2] != null) ? args[2] : 0xFFFFFFFF;
+				var uniq:Bool = (args.length >= 4 && args[3] != null) ? args[3] : false;
+				var key:Null<String> = (args.length >= 5) ? args[4] : null;
+				spr.makeGraphic(w + 4, h + 4, col, uniq, key);
+				spr.offset.set(1, 1);
+				return spr;
+			}
+		}
 
 		for (_using in usings) {
 			var v = _using.call(o, funcToRun, args);

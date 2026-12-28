@@ -960,7 +960,16 @@ class FunkinLua {
 
 		Lua_helper.add_callback(lua, "makeGraphic", function(obj:String, width:Int = 256, height:Int = 256, color:String = 'FFFFFF') {
 			var spr:FlxSprite = LuaUtils.getObjectDirectly(obj);
-			if(spr != null) spr.makeGraphic(width, height, CoolUtil.colorFromString(color));
+			if(spr != null)
+			{
+				if (width == FlxG.width && height == FlxG.height)
+				{
+					spr.makeGraphic(width + 4, height + 4, CoolUtil.colorFromString(color));
+					spr.offset.set(1, 1);
+				}
+				else
+					spr.makeGraphic(width, height, CoolUtil.colorFromString(color));
+			}
 		});
 		Lua_helper.add_callback(lua, "addAnimationByPrefix", function(obj:String, name:String, prefix:String, framerate:Float = 24, loop:Bool = true) {
 			var obj:FlxSprite = cast LuaUtils.getObjectDirectly(obj);
