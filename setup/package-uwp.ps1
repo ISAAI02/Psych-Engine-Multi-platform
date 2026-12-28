@@ -17,8 +17,8 @@ $pfxFull = Join-Path $repoRoot $PfxPath
 if (-not (Test-Path $binFull)) {
     throw "Build output directory not found: $binFull"
 }
-if (-not (Test-Path (Join-Path $binFull "PsychEngineUWP.exe"))) {
-    throw "Compiled executable not found: $(Join-Path $binFull 'PsychEngineUWP.exe')"
+if (-not (Test-Path (Join-Path $binFull "FNF-1.0.4.exe"))) {
+    throw "Compiled executable not found: $(Join-Path $binFull 'FNF-1.0.4.exe')"
 }
 
 New-Item -ItemType Directory -Force -Path $outFull | Out-Null
