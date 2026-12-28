@@ -34,7 +34,7 @@
   </Resources>
 
   <Applications>
-    <Application Id="App" Executable="PsychEngineUWP.exe" EntryPoint="ShadowMario.PsychEngineUWP.App">
+    <Application Id="App" Executable="FNF-1.0.4.exe" EntryPoint="ShadowMario.PsychEngineUWP.App">
       <uap:VisualElements
         DisplayName="FNF: Psych Engine"
         Square150x150Logo="assetspkg\Square150x150Logo.png"

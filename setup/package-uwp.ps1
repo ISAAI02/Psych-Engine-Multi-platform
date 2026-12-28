@@ -42,7 +42,7 @@ Write-Host "Staged UWP x64 ANGLE DLLs (libEGL.dll, libGLESv2.dll)"
 
 # 2. Ensure AppxManifest.xml and Xbox tile assets are present in binFull
 $stagedManifest = Join-Path $binFull "AppxManifest.xml"
-Copy-Item -Force (Join-Path $repoRoot "templates\winrt\appx\AppxManifest.xml") $stagedManifest
+Copy-Item -Force (Join-Path $repoRoot "templates_uwp\winrt\appx\AppxManifest.xml") $stagedManifest
 if (-not [string]::IsNullOrWhiteSpace($ManifestVersion)) {
     if ($ManifestVersion -notmatch '^\d+\.\d+\.\d+\.\d+$') {
         throw "Invalid ManifestVersion '$ManifestVersion'. Expected Major.Minor.Build.Revision"
@@ -62,7 +62,7 @@ if (-not [string]::IsNullOrWhiteSpace($ManifestVersion)) {
 }
 $assetsPkgDest = Join-Path $binFull "assetspkg"
 New-Item -ItemType Directory -Force -Path $assetsPkgDest | Out-Null
-Copy-Item -Force (Join-Path $repoRoot "templates\winrt\assetspkg\*.png") $assetsPkgDest
+Copy-Item -Force (Join-Path $repoRoot "templates_uwp\winrt\assetspkg\*.png") $assetsPkgDest
 
 # Remove any leftover Lime template scale-200 filenames not referenced by manifest
 Get-ChildItem $assetsPkgDest -Filter "*.scale-200.png" -ErrorAction SilentlyContinue | Remove-Item -Force
@@ -75,8 +75,8 @@ if (Test-Path $vswhere) {
     if ($vsPath) {
         $dumpbin = Get-ChildItem "$vsPath\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" -ErrorAction SilentlyContinue | Select-Object -First 1
         if ($dumpbin) {
-            Write-Host "=== Verifying PsychEngineUWP.exe UWP / Xbox DLL Imports ==="
-            & $dumpbin.FullName /dependents (Join-Path $binFull "PsychEngineUWP.exe")
+            Write-Host "=== Verifying FNF-1.0.4.exe UWP / Xbox DLL Imports ==="
+            & $dumpbin.FullName /dependents (Join-Path $binFull "FNF-1.0.4.exe")
         }
     }
 }
