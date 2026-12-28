@@ -22,5 +22,4 @@ haxelib install hxvlc 2.3.5 --quiet --skip-dependencies
 haxelib git funkin.vis https://github.com/FunkinCrew/funkVis f99adae2e1aa18ef1b987ca97e49d1b3c6ee9b9f --quiet --skip-dependencies
 haxelib git grig.audio https://github.com/FunkinCrew/grig.audio 6409f3c6d1b4c52176813d3ede86c0d34e8af2c1 --quiet
 haxelib git extension-haptics https://github.com/LimeExtensions/extension-haptics 8978b34b437f943a0d164bd6b3d8b69bd0025081 --quiet
-haxelib git funkin-modchart https://github.com/TheoDevelops/FunkinModchart f25bad05291666afde690d9285348880f2311781 --quiet --skip-dependencies
 echo Finished!

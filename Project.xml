@@ -134,10 +134,14 @@
 	<haxelib name="hxdiscord_rpc" if="DISCORD_ALLOWED"/>
 	<haxelib name="extension-haptics" if="FEATURE_HAPTICS"/>
 	<haxelib name="flxanimate"/>
+	<assets path="assets/modchart/arrowShape.csv" rename="modchart/arrowShape.csv" embed="true" />
+	<assets path="assets/modchart/eyeShape.csv" rename="modchart/eyeShape.csv" embed="true" />
 	<haxedef name="FM_ENGINE" value="PSYCH" />
 	<haxedef name="FM_ENGINE_VERSION" value="1.0" />
-	<haxelib name="funkin-modchart" />
 	<haxeflag name="--macro" value="modchart.backend.macros.Macro.includeFiles()" />
+	<haxeflag name="--macro" value="addMetadata('@:build(modchart.backend.macros.Macro.buildFlxCamera())', 'flixel.FlxCamera')" />
+	<haxeflag name="--macro" value="addMetadata('@:build(modchart.backend.macros.Macro.buildFlxDrawTrianglesItem())', 'flixel.graphics.tile.FlxDrawTrianglesItem')" />
+	<haxeflag name="--macro" value="addMetadata('@:build(modchart.backend.macros.Macro.addModchartStorage())', 'flixel.FlxBasic')" />
 
 	<!-- Disable Discord IO Thread -->
 	<haxedef name="DISCORD_DISABLE_IO_THREAD" if="hxdiscord_rpc" />
