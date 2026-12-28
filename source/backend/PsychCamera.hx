@@ -114,6 +114,7 @@ class PsychCamera extends FlxCamera
 	}
 	#end
 
+	#if android
 	override function updateScrollRect()
 	{
 		super.updateScrollRect();
@@ -127,4 +128,5 @@ class PsychCamera extends FlxCamera
 			_scrollRect.scrollRect = rect;
 		}
 	}
+	#end
 }
