@@ -90,15 +90,27 @@ class Native
 		fixedScaling = true;
 
 		#if (cpp && windows && !winrt)
-		final display:Null<Display> = System.getDisplay(0);
-		if (display != null)
-		{
-			final dpiScale:Float = display.dpi / 96;
-			@:privateAccess Application.current.window.width = Std.int(Main.game.width * dpiScale);
-			@:privateAccess Application.current.window.height = Std.int(Main.game.height * dpiScale);
+		final startFullscreen:Bool = (Application.current.window != null && Application.current.window.fullscreen)
+			|| (flixel.FlxG.save.data != null && flixel.FlxG.save.data.fullscreen == true);
 
+		if (!startFullscreen && Application.current.window != null && Application.current.window.display != null)
+		{
+			#if (lime < "8.4.0")
+			final display:Null<Display> = System.getDisplay(0);
+			if (display != null)
+			{
+				final dpiScale:Float = display.dpi / 96;
+				final newW:Int = Std.int(Main.game.width * dpiScale);
+				final newH:Int = Std.int(Main.game.height * dpiScale);
+				Application.current.window.resize(newW, newH);
+				Application.current.window.x = Std.int((Application.current.window.display.bounds.width - newW) / 2);
+				Application.current.window.y = Std.int((Application.current.window.display.bounds.height - newH) / 2);
+			}
+			#else
+			// Lime 8.4+ handles allow-high-dpi scaling natively via Window.scale
 			Application.current.window.x = Std.int((Application.current.window.display.bounds.width - Application.current.window.width) / 2);
 			Application.current.window.y = Std.int((Application.current.window.display.bounds.height - Application.current.window.height) / 2);
+			#end
 		}
 
 		untyped __cpp__('

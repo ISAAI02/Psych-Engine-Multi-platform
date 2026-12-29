@@ -83,10 +83,6 @@ class Main extends Sprite
 		#end
 		backend.CrashHandler.init();
 
-		#if (cpp && windows)
-		backend.Native.fixScaling();
-		#end
-
 		#if VIDEOS_ALLOWED
 		hxvlc.util.Handle.initAsync(null, function(success:Bool):Void
 		{
@@ -103,6 +99,9 @@ class Main extends Sprite
 		Mods.loadTopMod();
 
 		FlxG.save.bind('funkin', CoolUtil.getSavePath());
+		#if (cpp && windows)
+		backend.Native.fixScaling();
+		#end
 		Highscore.load();
 
 		#if HSCRIPT_ALLOWED

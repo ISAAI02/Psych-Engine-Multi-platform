@@ -82,7 +82,25 @@ class TitleState extends MusicBeatState
 		{
 			if(FlxG.save.data != null && FlxG.save.data.fullscreen)
 			{
+				#if (desktop && !winrt)
+				haxe.Timer.delay(function() {
+					if (!FlxG.fullscreen) FlxG.fullscreen = true;
+					haxe.Timer.delay(function() {
+						if (FlxG.stage != null && FlxG.fullscreen)
+						{
+							var sw:Int = FlxG.stage.stageWidth;
+							var sh:Int = FlxG.stage.stageHeight;
+							if (sw > 0 && sh > 0)
+							{
+								FlxG.resizeGame(sw, sh);
+								FlxG.stage.dispatchEvent(new openfl.events.Event(openfl.events.Event.RESIZE));
+							}
+						}
+					}, 100);
+				}, 50);
+				#else
 				FlxG.fullscreen = FlxG.save.data.fullscreen;
+				#end
 				//trace('LOADED FULLSCREEN SETTING!!');
 			}
 			persistentUpdate = true;
