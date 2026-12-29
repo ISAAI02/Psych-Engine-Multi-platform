@@ -51,6 +51,17 @@ class Main extends Sprite
 
 	// You can pretty much ignore everything from here on - your code should go in your states.
 
+	#if (desktop && !winrt && sys)
+	public static function __init__():Void
+	{
+		try
+		{
+			backend.ALSoftConfig.init();
+		}
+		catch (_:Dynamic) {}
+	}
+	#end
+
 	public static function main():Void
 	{
 		Lib.current.addChild(new Main());

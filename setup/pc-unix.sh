@@ -12,10 +12,10 @@ haxelib install hscript-iris 1.1.3 --quiet
 haxelib install tjson 1.4.0 --quiet
 haxelib install hxdiscord_rpc 1.3.0 --quiet --skip-dependencies
 haxelib install hxvlc 2.3.5 --quiet --skip-dependencies
-haxelib install lime 8.1.2 --quiet
-haxelib install openfl 9.4.1 --quiet
-haxelib set lime 8.1.2
-haxelib set openfl 9.4.1
+haxelib install lime 8.4.0 --quiet
+haxelib install openfl 9.5.3 --quiet
+haxelib set lime 8.4.0
+haxelib set openfl 9.5.3
 haxelib git flxanimate https://github.com/Dot-Stuff/flxanimate 768740a56b26aa0c072720e0d1236b94afe68e3e --quiet
 haxelib git linc_luajit https://github.com/superpowers04/linc_luajit 1906c4a96f6bb6df66562b3f24c62f4c5bba14a7 --quiet
 haxelib git funkin.vis https://github.com/FunkinCrew/funkVis f99adae2e1aa18ef1b987ca97e49d1b3c6ee9b9f --quiet --skip-dependencies
