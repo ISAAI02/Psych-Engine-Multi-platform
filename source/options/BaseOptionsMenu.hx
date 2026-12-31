@@ -195,7 +195,9 @@ class BaseOptionsMenu extends MusicBeatSubstate
 					if(controls.ACCEPT)
 					{
 						FlxG.sound.play(Paths.sound('confirmMenu'));
+						#if (FEATURE_HAPTICS || winrt)
 						HapticUtil.vibrateMenuConfirm();
+						#end
 						curOption.change();
 						return;
 					}
@@ -345,7 +347,7 @@ class BaseOptionsMenu extends MusicBeatSubstate
 
 	function bindingKeyUpdate(elapsed:Float)
 	{
-		if(touchPad.buttonB.pressed || FlxG.keys.pressed.ESCAPE || FlxG.gamepads.anyPressed(B))
+		if(#if mobile touchPad.buttonB.pressed || #end FlxG.keys.pressed.ESCAPE || FlxG.gamepads.anyPressed(B))
 		{
 			holdingEsc += elapsed;
 			if(holdingEsc > 0.5)
@@ -354,7 +356,7 @@ class BaseOptionsMenu extends MusicBeatSubstate
 				closeBinding();
 			}
 		}
-		else if (touchPad.buttonC.pressed || FlxG.keys.pressed.BACKSPACE || FlxG.gamepads.anyPressed(BACK))
+		else if (#if mobile touchPad.buttonC.pressed || #end FlxG.keys.pressed.BACKSPACE || FlxG.gamepads.anyPressed(BACK))
 		{
 			holdingEsc += elapsed;
 			if(holdingEsc > 0.5)
@@ -574,7 +576,9 @@ class BaseOptionsMenu extends MusicBeatSubstate
 			}
 		}
 		FlxG.sound.play(Paths.sound('scrollMenu'));
+		#if (FEATURE_HAPTICS || winrt)
 		if (change != 0) HapticUtil.vibrateMenuTick();
+		#end
 	}
 
 	override function closeSubState()

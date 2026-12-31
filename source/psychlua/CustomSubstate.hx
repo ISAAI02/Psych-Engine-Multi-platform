@@ -61,6 +61,7 @@ class CustomSubstate extends MusicBeatSubstate
 
 	public static function insertLuaTpad(?pos:Int = -1)
 	{
+		#if mobile
 		if(instance != null)
 		{
 			var tagObject:FlxObject = PlayState.instance.luaTouchPad;
@@ -72,6 +73,7 @@ class CustomSubstate extends MusicBeatSubstate
 				return true;
 			}
 		}
+		#end
 		return false;
 	}
 

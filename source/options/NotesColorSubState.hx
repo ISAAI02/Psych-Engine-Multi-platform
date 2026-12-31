@@ -178,9 +178,11 @@ class NotesColorSubState extends MusicBeatSubstate
 
 		addTouchPad('NONE', 'B_C');
 		controls.isInSubstate = true;
+		#if mobile
 		touchPad.buttonB.x = FlxG.width - 132;
 		touchPad.buttonC.x = 0;
 		touchPad.buttonC.y = FlxG.height - 135;
+		#end
 	}
 
 	function updateTip()
@@ -483,7 +485,7 @@ class NotesColorSubState extends MusicBeatSubstate
 				}
 			} 
 		}
-		else if(touchPad.buttonC.justPressed || controls.RESET && hexTypeNum < 0)
+		else if(#if mobile touchPad.buttonC.justPressed || #end controls.RESET && hexTypeNum < 0)
 		{
 			if(FlxG.keys.pressed.SHIFT || FlxG.gamepads.anyPressed(LEFT_SHOULDER))
 			{

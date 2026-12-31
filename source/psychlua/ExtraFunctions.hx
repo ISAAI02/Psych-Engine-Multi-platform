@@ -19,11 +19,15 @@ class ExtraFunctions
 			{
 				case 'SPACE':
 					var space = Reflect.getProperty(FlxG.keys.justPressed, 'SPACE');
+					#if mobile
 					var mobileShit:Bool = false;
 					if (Controls.instance.mobileC)
 						if (MusicBeatState.getState().mobileControls != null)
 							mobileShit = MusicBeatState.getState().mobileControls.buttonExtra.justPressed;
 					return space || mobileShit;
+					#else
+					return space;
+					#end
 
 				default:
 					return Reflect.getProperty(FlxG.keys.justPressed, name.toUpperCase());
@@ -35,11 +39,15 @@ class ExtraFunctions
 			{
 				case 'SPACE':
 					var space = Reflect.getProperty(FlxG.keys.pressed, 'SPACE');
+					#if mobile
 					var mobileShit:Bool = false;
 					if (Controls.instance.mobileC)
 						if (MusicBeatState.getState().mobileControls != null)
 							mobileShit = MusicBeatState.getState().mobileControls.buttonExtra.pressed;
 					return space || mobileShit;
+					#else
+					return space;
+					#end
 
 				default:
 					return Reflect.getProperty(FlxG.keys.pressed, name.toUpperCase());
@@ -51,11 +59,15 @@ class ExtraFunctions
 			{
 				case 'SPACE':
 					var space = Reflect.getProperty(FlxG.keys.justReleased, 'SPACE');
+					#if mobile
 					var mobileShit:Bool = false;
 					if (Controls.instance.mobileC)
 						if (MusicBeatState.getState().mobileControls != null)
 							mobileShit = MusicBeatState.getState().mobileControls.buttonExtra.justReleased;
 					return space || mobileShit;
+					#else
+					return space;
+					#end
 
 				default:
 					return Reflect.getProperty(FlxG.keys.justReleased, name.toUpperCase());
@@ -110,11 +122,15 @@ class ExtraFunctions
 				case 'up': return PlayState.instance.controls.NOTE_UP_P;
 				case 'right': return PlayState.instance.controls.NOTE_RIGHT_P;
 				case 'space':
+					#if mobile
 					var mobileShit:Bool = false;
 					if (Controls.instance.mobileC)
 						if (MusicBeatState.getState().mobileControls != null)
 							mobileShit = MusicBeatState.getState().mobileControls.buttonExtra.justPressed;
 					return PlayState.instance.controls.justPressed('space') || mobileShit;
+					#else
+					return PlayState.instance.controls.justPressed('space');
+					#end
 				default: return PlayState.instance.controls.justPressed(name);
 			}
 			return false;
@@ -127,11 +143,15 @@ class ExtraFunctions
 				case 'up': return PlayState.instance.controls.NOTE_UP;
 				case 'right': return PlayState.instance.controls.NOTE_RIGHT;
 				case 'space':
+					#if mobile
 					var mobileShit:Bool = false;
 					if (Controls.instance.mobileC)
 						if (MusicBeatState.getState().mobileControls != null)
 							mobileShit = MusicBeatState.getState().mobileControls.buttonExtra.pressed;
 					return PlayState.instance.controls.pressed('space') || mobileShit;
+					#else
+					return PlayState.instance.controls.pressed('space');
+					#end
 				default: return PlayState.instance.controls.pressed(name);
 			}
 			return false;
@@ -144,11 +164,15 @@ class ExtraFunctions
 				case 'up': return PlayState.instance.controls.NOTE_UP_R;
 				case 'right': return PlayState.instance.controls.NOTE_RIGHT_R;
 				case 'space':
+					#if mobile
 					var mobileShit:Bool = false;
 					if (Controls.instance.mobileC)
 						if (MusicBeatState.getState().mobileControls != null)
 							mobileShit = MusicBeatState.getState().mobileControls.buttonExtra.justReleased;
 					return PlayState.instance.controls.justReleased('space') || mobileShit;
+					#else
+					return PlayState.instance.controls.justReleased('space');
+					#end
 				default: return PlayState.instance.controls.justReleased(name);
 			}
 			return false;

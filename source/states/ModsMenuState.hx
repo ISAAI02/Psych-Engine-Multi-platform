@@ -317,10 +317,12 @@ class ModsMenuState extends MusicBeatState
 		bottomText.scrollFactor.set();
 		add(bottomText);
 
+		#if mobile
 		addTouchPad('UP_DOWN', 'B');
 		touchPad.y -= 225; // so that you can press the buttons.
 		if (controls.mobileC)
 			touchPad.alpha = 0.3;
+		#end
 		super.create();
 	}
 	

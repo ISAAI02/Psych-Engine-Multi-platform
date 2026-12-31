@@ -271,10 +271,13 @@ class PlayState extends MusicBeatState
 	public var startCallback:Void->Void = null;
 	public var endCallback:Void->Void = null;
 
+	#if (mobile || winrt)
 	private var shutdownThread:Bool = false;
 	private var gameFroze:Bool = false;
 	private var requiresSyncing:Bool = false;
 	private var lastCorrectSongPos:Float = -1.0;
+	private var _syncThreadRunning:Bool = false;
+	#end
 
 	private static var _lastLoadedModDirectory:String = '';
 	public static var nextReloadAll:Bool = false;
@@ -302,10 +305,15 @@ class PlayState extends MusicBeatState
 
 		PauseSubState.songName = null; //Reset to default
 		playbackRate = ClientPrefs.getGameplaySetting('songspeed');
+		#if (FEATURE_HAPTICS || winrt)
 		HapticUtil.resetNoteHits();
+		#end
+		#if android
 		BluetoothAudioUtil.refreshState();
+		#end
 		_appliedNoteOffset = ClientPrefs.getEffectiveNoteOffset();
 
+		#if mobile
 		_vsliceSavedDownScroll = ClientPrefs.data.downScroll;
 		_vsliceSavedMiddleScroll = ClientPrefs.data.middleScroll;
 		if (MobileData.mode == 4)
@@ -313,6 +321,7 @@ class PlayState extends MusicBeatState
 			ClientPrefs.data.downScroll = true;
 			ClientPrefs.data.middleScroll = true;
 		}
+		#end
 
 		keysArray = [
 			'note_left',
@@ -336,14 +345,20 @@ class PlayState extends MusicBeatState
 		camGame = initPsychCamera();
 		camHUD = new FlxCamera();
 		camOther = new FlxCamera();
+		#if mobile
 		luaTpadCam = new FlxCamera();
+		#end
 		camHUD.bgColor.alpha = 0;
 		camOther.bgColor.alpha = 0;
+		#if mobile
 		luaTpadCam.bgColor.alpha = 0;
+		#end
 
 		FlxG.cameras.add(camHUD, false);
 		FlxG.cameras.add(camOther, false);
+		#if mobile
 		FlxG.cameras.add(luaTpadCam, false);
+		#end
 
 		persistentUpdate = true;
 		persistentDraw = true;
@@ -641,10 +656,12 @@ class PlayState extends MusicBeatState
 			}
 		#end
 		
+		#if mobile
 		addMobileControls();
 		mobileControls.instance.visible = true;
 		mobileControls.onButtonDown.add(onButtonPress);
 		mobileControls.onButtonUp.add(onButtonRelease);
+		#end
 
 		if(eventNotes.length > 0)
 		{
@@ -677,7 +694,7 @@ class PlayState extends MusicBeatState
 		grpNoteSplashes.add(splash);
 		splash.alpha = 0.000001; //cant make it invisible or it won't allow precaching
 
-		#if !android
+		#if (mobile && !android)
 		addTouchPad('NONE', 'P');
 		addTouchPadCamera();
 		#end
@@ -1074,22 +1091,30 @@ class PlayState extends MusicBeatState
 				{
 					case 0:
 						FlxG.sound.play(Paths.sound('intro3' + introSoundsSuffix), 0.6);
+						#if (FEATURE_HAPTICS || winrt)
 						HapticUtil.vibrateCountdown(false);
+						#end
 						tick = THREE;
 					case 1:
 						countdownReady = createCountdownSprite(introAlts[0], antialias);
 						FlxG.sound.play(Paths.sound('intro2' + introSoundsSuffix), 0.6);
+						#if (FEATURE_HAPTICS || winrt)
 						HapticUtil.vibrateCountdown(false);
+						#end
 						tick = TWO;
 					case 2:
 						countdownSet = createCountdownSprite(introAlts[1], antialias);
 						FlxG.sound.play(Paths.sound('intro1' + introSoundsSuffix), 0.6);
+						#if (FEATURE_HAPTICS || winrt)
 						HapticUtil.vibrateCountdown(false);
+						#end
 						tick = ONE;
 					case 3:
 						countdownGo = createCountdownSprite(introAlts[2], antialias);
 						FlxG.sound.play(Paths.sound('introGo' + introSoundsSuffix), 0.6);
+						#if (FEATURE_HAPTICS || winrt)
 						HapticUtil.vibrateCountdown(true);
+						#end
 						tick = GO;
 					case 4:
 						tick = START;
@@ -1098,17 +1123,18 @@ class PlayState extends MusicBeatState
 				if(!skipArrowStartTween)
 				{
 					notes.forEachAlive(function(note:Note) {
+						#if mobile
 						if (MobileData.mode == 4 && !note.mustPress)
 						{
 							note.copyAlpha = false;
 							note.visible = false;
 							note.alpha = 0;
 						}
-						else if(ClientPrefs.data.opponentStrums || note.mustPress)
+						else #end if(ClientPrefs.data.opponentStrums || note.mustPress)
 						{
 							note.copyAlpha = false;
 							note.alpha = note.multAlpha;
-							if(ClientPrefs.data.middleScroll && MobileData.mode != 4 && !note.mustPress)
+							if(ClientPrefs.data.middleScroll #if mobile && MobileData.mode != 4 #end && !note.mustPress)
 								note.alpha *= 0.35;
 						}
 					});
@@ -1449,6 +1475,7 @@ class PlayState extends MusicBeatState
 				swagNote.mustPress = gottaHitNote;
 				swagNote.sustainLength = holdLength;
 				swagNote.noteType = noteType;
+				#if mobile
 				if (MobileData.mode == 4 && !swagNote.mustPress)
 				{
 					swagNote.visible = false;
@@ -1456,6 +1483,7 @@ class PlayState extends MusicBeatState
 					swagNote.copyAlpha = false;
 					swagNote.alpha = 0;
 				}
+				#end
 	
 				swagNote.scrollFactor.set();
 				unspawnNotes.push(swagNote);
@@ -1475,6 +1503,7 @@ class PlayState extends MusicBeatState
 						sustainNote.noteType = swagNote.noteType;
 						sustainNote.scrollFactor.set();
 						sustainNote.parent = swagNote;
+						#if mobile
 						if (MobileData.mode == 4 && !sustainNote.mustPress)
 						{
 							sustainNote.visible = false;
@@ -1482,6 +1511,7 @@ class PlayState extends MusicBeatState
 							sustainNote.copyAlpha = false;
 							sustainNote.alpha = 0;
 						}
+						#end
 						unspawnNotes.push(sustainNote);
 						swagNote.tail.push(sustainNote);
 
@@ -1495,12 +1525,13 @@ class PlayState extends MusicBeatState
 								oldNote.resizeByRatio(curStepCrochet / Conductor.stepCrochet);
 							}
 
+							#if mobile
 							if(MobileData.mode == 4 && !sustainNote.mustPress)
 							{
 								sustainNote.flipY = false;
 								sustainNote.correctionOffset = swagNote.height / 2;
 							}
-							else if(ClientPrefs.data.downScroll)
+							else #end if(ClientPrefs.data.downScroll)
 								sustainNote.correctionOffset = 0;
 						}
 						else if(oldNote.isSustainNote)
@@ -1614,7 +1645,7 @@ class PlayState extends MusicBeatState
 	public var skipArrowStartTween:Bool = false; //for lua
 	private function generateStaticArrows(player:Int):Void
 	{
-		var isVSliceMode:Bool = (MobileData.mode == 4);
+		var isVSliceMode:Bool = #if mobile (MobileData.mode == 4) #else false #end;
 		var strumLineX:Float = ClientPrefs.data.middleScroll ? STRUM_X_MIDDLESCROLL : STRUM_X;
 		var strumLineY:Float = ClientPrefs.data.downScroll ? (FlxG.height - 150) : 50;
 		var vslicePlayerX:Array<Float> = [224, 418, 718, 912];
@@ -1717,7 +1748,9 @@ class PlayState extends MusicBeatState
 		{
 			if (isExiting || endingSong || transitioning || !canResync)
 			{
+				#if (mobile || winrt)
 				shutdownThread = true;
+				#end
 				return;
 			}
 
@@ -1739,7 +1772,7 @@ class PlayState extends MusicBeatState
 		}
 	}
 
-	#if DISCORD_ALLOWED
+		#if DISCORD_ALLOWED
 	override public function onFocus():Void
 	{
 		super.onFocus();
@@ -1747,8 +1780,10 @@ class PlayState extends MusicBeatState
 		{
 			resetRPC(Conductor.songPosition > 0.0);
 		}
+		#if (mobile || winrt)
 		shutdownThread = false;
 		runSongSyncThread();
+		#end
 	}
 
 	override public function onFocusLost():Void
@@ -1758,7 +1793,9 @@ class PlayState extends MusicBeatState
 		{
 			DiscordClient.changePresence(detailsPausedText, SONG.song + " (" + storyDifficultyText + ")", iconP2.getCharacter());
 		}
+		#if (mobile || winrt)
 		shutdownThread = true;
+		#end
 	}
 	#end
 
@@ -1869,7 +1906,9 @@ class PlayState extends MusicBeatState
 
 		if (!paused && !endingSong)
 		{
+			#if android
 			BluetoothAudioUtil.poll(elapsed, 0.5);
+			#end
 			var targetEffOffset:Int = ClientPrefs.getEffectiveNoteOffset();
 			if (targetEffOffset != _appliedNoteOffset)
 			{
@@ -2013,8 +2052,10 @@ class PlayState extends MusicBeatState
 						});
 					}
 				}
+				#if (FEATURE_HAPTICS || winrt)
 				if (!paused && !cpuControlled)
 					HapticUtil.flushNoteHits(elapsed, _holdingSustainThisFrame);
+				#end
 				_holdingSustainThisFrame = false;
 			}
 			else
@@ -2572,7 +2613,9 @@ class PlayState extends MusicBeatState
 	public var transitioning = false;
 	public function endSong()
 	{
+		#if mobile
 		mobileControls.instance.visible = #if !android touchPad.visible = #end false;
+		#end
 		//Should kill you if you tried to cheat
 		if(!startingSong)
 		{
@@ -2612,7 +2655,9 @@ class PlayState extends MusicBeatState
 			if(ret != LuaUtils.Function_Stop && !transitioning)
 		{
 			isExiting = true;
+			#if (mobile || winrt)
 			shutdownThread = true;
+			#end
 			if (FlxG.sound.music != null)
 				FlxG.sound.music.onComplete = null;
 			#if !switch
@@ -3155,8 +3200,10 @@ class PlayState extends MusicBeatState
 		var lastCombo:Int = combo;
 		combo = 0;
 
+		#if (FEATURE_HAPTICS || winrt)
 		if (!cpuControlled)
 			HapticUtil.vibrateMiss();
+		#end
 
 		health -= subtract * healthLoss;
 		songScore -= 10;
@@ -3249,7 +3296,7 @@ class PlayState extends MusicBeatState
 
 		note.wasGoodHit = true;
 
-		if (note.hitsoundVolume > 0 && !note.hitsoundDisabled && !BluetoothAudioUtil.shouldMuteHitsounds())
+		if (note.hitsoundVolume > 0 && !note.hitsoundDisabled #if android && !BluetoothAudioUtil.shouldMuteHitsounds() #end)
 			FlxG.sound.play(Paths.sound(note.hitsound), note.hitsoundVolume);
 
 		if(!note.hitCausesMiss) //Common notes
@@ -3301,8 +3348,10 @@ class PlayState extends MusicBeatState
 
 			if (!note.isSustainNote)
 			{
+				#if (FEATURE_HAPTICS || winrt)
 				if (!cpuControlled)
 					HapticUtil.registerNoteHit();
+				#end
 				combo++;
 				if(combo > 9999) combo = 9999;
 				popUpScore(note);
@@ -3366,10 +3415,15 @@ class PlayState extends MusicBeatState
 
 	override function destroy() {
 		isExiting = true;
+		#if (mobile || winrt)
 		shutdownThread = true;
+		#end
 		if (FlxG.sound.music != null)
 			FlxG.sound.music.onComplete = null;
+		#if (FEATURE_HAPTICS || winrt)
 		HapticUtil.resetNoteHits();
+		#end
+		#if mobile
 		MobileData.forcedMode = null;
 		if (_vsliceSavedDownScroll != null)
 		{
@@ -3381,6 +3435,7 @@ class PlayState extends MusicBeatState
 			ClientPrefs.data.middleScroll = _vsliceSavedMiddleScroll;
 			_vsliceSavedMiddleScroll = null;
 		}
+		#end
 
 		if (psychlua.CustomSubstate.instance != null)
 		{
@@ -3431,8 +3486,10 @@ class PlayState extends MusicBeatState
 
 		NoteSplash.configs.clear();
 		instance = null;
+		#if (mobile || winrt)
 		shutdownThread = true;
 		FlxG.signals.preUpdate.remove(checkForResync);
+		#end
 		super.destroy();
 	}
 
@@ -3954,6 +4011,7 @@ class PlayState extends MusicBeatState
 
 	public function setMobileControlsMode(modeInput:Dynamic):Bool
 	{
+		#if mobile
 		var newMode:Int = MobileData.parseMode(modeInput);
 		if (newMode < 0)
 		{
@@ -4118,9 +4176,13 @@ class PlayState extends MusicBeatState
 		}
 
 		return true;
+		#else
+		return false;
+		#end
 	}
 
 	public function makeLuaTouchPad(DPadMode:String, ActionMode:String) {
+		#if mobile
 		if(members.contains(luaTouchPad)) return;
 
 		if(!variables.exists("luaTouchPad"))
@@ -4128,30 +4190,38 @@ class PlayState extends MusicBeatState
 
 		luaTouchPad = new TouchPad(DPadMode, ActionMode, NONE);
 		luaTouchPad.alpha = ClientPrefs.data.controlsAlpha;
+		#end
 	}
 	
 	public function addLuaTouchPad() {
+		#if mobile
 		if(luaTouchPad == null || members.contains(luaTouchPad)) return;
 
 		var target = LuaUtils.getTargetInstance();
 		target.insert(target.members.length + 1, luaTouchPad);
+		#end
 	}
 
 	public function addLuaTouchPadCamera() {
+		#if mobile
 		if(luaTouchPad != null)
 			luaTouchPad.cameras = [luaTpadCam];
+		#end
 	}
 
 	public function removeLuaTouchPad() {
+		#if mobile
 		if (luaTouchPad != null) {
 			luaTouchPad.kill();
 			luaTouchPad.destroy();
 			remove(luaTouchPad);
 			luaTouchPad = null;
 		}
+		#end
 	}
 
 	public function luaTouchPadPressed(button:Dynamic):Bool {
+		#if mobile
 		if(luaTouchPad != null) {
 			if(Std.isOfType(button, String))
 				return luaTouchPad.buttonPressed(MobileInputID.fromString(button));
@@ -4164,10 +4234,12 @@ class PlayState extends MusicBeatState
 			} else
 				return false;
 		}
+		#end
 		return false;
 	}
 
 	public function luaTouchPadJustPressed(button:Dynamic):Bool {
+		#if mobile
 		if(luaTouchPad != null) {
 			if(Std.isOfType(button, String))
 				return luaTouchPad.buttonJustPressed(MobileInputID.fromString(button));
@@ -4180,10 +4252,12 @@ class PlayState extends MusicBeatState
 			} else
 				return false;
 		}
+		#end
 		return false;
 	}
 	
 	public function luaTouchPadJustReleased(button:Dynamic):Bool {
+		#if mobile
 		if(luaTouchPad != null) {
 			if(Std.isOfType(button, String))
 				return luaTouchPad.buttonJustReleased(MobileInputID.fromString(button));
@@ -4196,10 +4270,12 @@ class PlayState extends MusicBeatState
 			} else
 				return false;
 		}
+		#end
 		return false;
 	}
 
 	public function luaTouchPadReleased(button:Dynamic):Bool {
+		#if mobile
 		if(luaTouchPad != null) {
 			if(Std.isOfType(button, String))
 				return luaTouchPad.buttonJustReleased(MobileInputID.fromString(button));
@@ -4212,9 +4288,11 @@ class PlayState extends MusicBeatState
 			} else
 				return false;
 		}
+		#end
 		return false;
 	}
 
+	#if (mobile || winrt)
 	function checkForResync()
 	{
 		if (endingSong || isExiting || transitioning || paused || shutdownThread || !canResync)
@@ -4228,36 +4306,45 @@ class PlayState extends MusicBeatState
 
 		gameFroze = false;
 	}
+	#end
 
 	public function runSongSyncThread()
 	{
-		if (endingSong || isExiting || transitioning || shutdownThread)
+		#if (mobile || winrt)
+		if (endingSong || isExiting || transitioning || shutdownThread || _syncThreadRunning)
 			return;
 
+		_syncThreadRunning = true;
 		Thread.create(function()
 		{
-			while (!endingSong && !isExiting && !transitioning && !paused && !shutdownThread)
+			try
 			{
-				if (requiresSyncing)
+				while (!endingSong && !isExiting && !transitioning && !paused && !shutdownThread)
 				{
-					Sys.sleep(0.05);
-					continue;
-				}
+					if (requiresSyncing)
+					{
+						Sys.sleep(0.05);
+						continue;
+					}
 
-				if (gameFroze)
-				{
-					lastCorrectSongPos = Conductor.songPosition;
-					requiresSyncing = true;
-					Sys.sleep(0.05);
-					continue;
-				}
-				gameFroze = true;
+					if (gameFroze)
+					{
+						lastCorrectSongPos = Conductor.songPosition;
+						requiresSyncing = true;
+						Sys.sleep(0.05);
+						continue;
+					}
+					gameFroze = true;
 
-				Sys.sleep(0.25);
+					Sys.sleep(0.25);
+				}
 			}
+			catch (_:Dynamic) {}
+			_syncThreadRunning = false;
 		});
 
 		if (!FlxG.signals.preUpdate.has(checkForResync))
 			FlxG.signals.preUpdate.add(checkForResync);
+		#end
 	}
 }

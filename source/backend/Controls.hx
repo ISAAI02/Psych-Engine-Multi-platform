@@ -93,8 +93,11 @@ class Controls
 
 		return result
 			|| _myGamepadJustPressed(gamepadBinds[key]) == true
+			#if mobile
 			|| mobileCJustPressed(mobileBinds[key]) == true
-			|| touchPadJustPressed(mobileBinds[key]) == true;
+			|| touchPadJustPressed(mobileBinds[key]) == true
+			#end
+		;
 	}
 
 	public function pressed(key:String)
@@ -104,8 +107,11 @@ class Controls
 
 		return result
 			|| _myGamepadPressed(gamepadBinds[key]) == true
+			#if mobile
 			|| mobileCPressed(mobileBinds[key]) == true
-			|| touchPadPressed(mobileBinds[key]) == true;
+			|| touchPadPressed(mobileBinds[key]) == true
+			#end
+		;
 	}
 
 	public function justReleased(key:String)
@@ -115,8 +121,11 @@ class Controls
 
 		return result
 			|| _myGamepadJustReleased(gamepadBinds[key]) == true
+			#if mobile
 			|| mobileCJustReleased(mobileBinds[key]) == true
-			|| touchPadJustReleased(mobileBinds[key]) == true;
+			|| touchPadJustReleased(mobileBinds[key]) == true
+			#end
+		;
 	}
 
 	public var controllerMode:Bool = false;

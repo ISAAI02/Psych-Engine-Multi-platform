@@ -44,13 +44,17 @@ class FlashingState extends MusicBeatState
 			texts.add(button);
 		}
 
+		#if mobile
 		addTouchPad("LEFT_RIGHT", "A_B");
 		touchPad.alpha = 0;
+		#end
 
 		FlxTween.tween(texts, {alpha: 1.0}, 0.5, {
 			onComplete: (_) -> updateItems()
 		});
+		#if mobile
 		FlxTween.tween(touchPad, {alpha: 1.0}, 0.5);
+		#end
 	}
 
 	override function update(elapsed:Float)
@@ -79,7 +83,9 @@ class FlashingState extends MusicBeatState
 						FlxTween.tween(texts, {alpha: 0}, 0.2, {
 							onComplete: (_) -> MusicBeatState.switchState(new TitleState())
 						});
+						#if mobile
 						FlxTween.tween(touchPad, {alpha: 0}, 0.2);
+						#end
 					});
 				});
 			} else {
@@ -87,7 +93,9 @@ class FlashingState extends MusicBeatState
 				FlxTween.tween(texts, {alpha: 0}, 1, {
 					onComplete: (_) -> MusicBeatState.switchState(new TitleState())
 				});
+				#if mobile
 				FlxTween.tween(touchPad, {alpha: 0}, 1);
+				#end
 			}
 		}
 		super.update(elapsed);

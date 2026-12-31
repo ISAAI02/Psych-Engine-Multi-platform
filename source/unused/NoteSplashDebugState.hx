@@ -194,8 +194,8 @@ class NoteSplashDebugState extends MusicBeatState implements PsychUIEventHandler
 
 		if(!notTyping) return;
 		
-		if (FlxG.keys.justPressed.A || touchPad.buttonUp.justPressed) changeSelection(-1);
-		else if (FlxG.keys.justPressed.D || touchPad.buttonDown.justPressed) changeSelection(1);
+		if (FlxG.keys.justPressed.A #if mobile || touchPad.buttonUp.justPressed #end) changeSelection(-1);
+		else if (FlxG.keys.justPressed.D #if mobile || touchPad.buttonDown.justPressed #end) changeSelection(1);
 
 		if(maxAnims < 1) return;
 
@@ -203,13 +203,13 @@ class NoteSplashDebugState extends MusicBeatState implements PsychUIEventHandler
 		{
 			var movex = 0;
 			var movey = 0;
-			if(FlxG.keys.justPressed.LEFT || touchPad.buttonLeft2.justPressed) movex = -1;
-			else if(FlxG.keys.justPressed.RIGHT || touchPad.buttonRight2.justPressed) movex = 1;
+			if(FlxG.keys.justPressed.LEFT #if mobile || touchPad.buttonLeft2.justPressed #end) movex = -1;
+			else if(FlxG.keys.justPressed.RIGHT #if mobile || touchPad.buttonRight2.justPressed #end) movex = 1;
 
-			if(FlxG.keys.justPressed.UP || touchPad.buttonUp2.justPressed) movey = 1;
-			else if(FlxG.keys.justPressed.DOWN || touchPad.buttonDown2.justPressed) movey = -1;
+			if(FlxG.keys.justPressed.UP #if mobile || touchPad.buttonUp2.justPressed #end) movey = 1;
+			else if(FlxG.keys.justPressed.DOWN #if mobile || touchPad.buttonDown2.justPressed #end) movey = -1;
 			
-			if(FlxG.keys.pressed.SHIFT || touchPad.buttonZ.pressed)
+			if(FlxG.keys.pressed.SHIFT #if mobile || touchPad.buttonZ.pressed #end)
 			{
 				movex *= 10;
 				movey *= 10;
@@ -227,14 +227,14 @@ class NoteSplashDebugState extends MusicBeatState implements PsychUIEventHandler
 		// Copy & Paste
 		if(FlxG.keys.pressed.CONTROL || idk)
 		{
-			if(FlxG.keys.justPressed.C || touchPad.buttonC.justPressed)
+			if(FlxG.keys.justPressed.C #if mobile || touchPad.buttonC.justPressed #end)
 			{
 				var arr:Array<Float> = selectedArray();
 				if(copiedArray == null) copiedArray = [0, 0];
 				copiedArray[0] = arr[0];
 				copiedArray[1] = arr[1];
 			}
-			else if(FlxG.keys.justPressed.V || touchPad.buttonV.justPressed && copiedArray != null)
+			else if(FlxG.keys.justPressed.V #if mobile || touchPad.buttonV.justPressed #end && copiedArray != null)
 			{
 				var offs:Array<Float> = selectedArray();
 				offs[0] = copiedArray[0];
@@ -253,7 +253,7 @@ class NoteSplashDebugState extends MusicBeatState implements PsychUIEventHandler
 				savedText.visible = false;
 		}
 
-		if(FlxG.keys.justPressed.ENTER || touchPad.buttonA.justPressed)
+		if(FlxG.keys.justPressed.ENTER #if mobile || touchPad.buttonA.justPressed #end)
 		{
 			savedText.text = 'Press ${(controls.mobileC) ? 'A' : 'ENTER'} again to save.';
 			if(pressEnterToSave > 0) //save
@@ -272,15 +272,15 @@ class NoteSplashDebugState extends MusicBeatState implements PsychUIEventHandler
 		}
 
 		// Reset anim & change anim
-		if (FlxG.keys.justPressed.SPACE || touchPad.buttonY.justPressed)
+		if (FlxG.keys.justPressed.SPACE #if mobile || touchPad.buttonY.justPressed #end)
 			changeAnim();
-		else if (FlxG.keys.justPressed.S || touchPad.buttonLeft.justPressed) changeAnim(-1);
-		else if (FlxG.keys.justPressed.W || touchPad.buttonRight.justPressed) changeAnim(1);
+		else if (FlxG.keys.justPressed.S #if mobile || touchPad.buttonLeft.justPressed #end) changeAnim(-1);
+		else if (FlxG.keys.justPressed.W #if mobile || touchPad.buttonRight.justPressed #end) changeAnim(1);
 
 		// Force frame
 		var updatedFrame:Bool = false;
-		if(updatedFrame = FlxG.keys.justPressed.Q || touchPad.buttonX.justPressed) forceFrame--;
-		else if(updatedFrame = FlxG.keys.justPressed.E || touchPad.buttonE.justPressed) forceFrame++;
+		if(updatedFrame = FlxG.keys.justPressed.Q #if mobile || touchPad.buttonX.justPressed #end) forceFrame--;
+		else if(updatedFrame = FlxG.keys.justPressed.E #if mobile || touchPad.buttonE.justPressed #end) forceFrame++;
 
 		if(updatedFrame)
 		{

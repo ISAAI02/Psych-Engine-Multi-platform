@@ -180,7 +180,7 @@ class MusicPlayer extends FlxGroup
 			}
 		}
 	
-		if (instance.touchPad.buttonC.justPressed || controls.RESET)
+		if (#if mobile instance.touchPad.buttonC.justPressed || #end controls.RESET)
 		{
 			playbackRate = 1;
 			setPlaybackRate();

@@ -342,7 +342,7 @@ class MainMenuState extends MusicBeatState
 					FlxTween.tween(memb, {alpha: 0}, 0.4, {ease: FlxEase.quadOut});
 				}
 			}
-			else if (controls.justPressed('debug_1') || touchPad.buttonE.justPressed)
+			else if (controls.justPressed('debug_1') #if mobile || touchPad.buttonE.justPressed #end)
 			{
 				selectedSomethin = true;
 				FlxG.mouse.visible = false;

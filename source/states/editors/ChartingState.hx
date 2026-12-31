@@ -779,20 +779,21 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 		var lastTime:Float = Conductor.songPosition;
 		outputAlpha = Math.max(0, outputAlpha - elapsed);
-		var holdingAlt:Bool = touchPad.buttonG.justPressed || FlxG.keys.pressed.ALT;
+		var holdingAlt:Bool = #if mobile touchPad.buttonG.justPressed || #end FlxG.keys.pressed.ALT;
 		if(FlxG.sound.music != null)
 		{
 			if(PsychUIInputText.focusOn == null) //If not typing anything
 			{
-				if(touchPad.buttonC.justPressed || FlxG.keys.justPressed.F12)
+				if(#if mobile touchPad.buttonC.justPressed || #end FlxG.keys.justPressed.F12)
 				{
 					super.update(elapsed);
 					openEditorPlayState();
 					lastFocus = PsychUIInputText.focusOn;
 					return;
 				}
-				else if(touchPad.buttonF.justPressed || FlxG.keys.justPressed.F1)
+				else if(#if mobile touchPad.buttonF.justPressed || #end FlxG.keys.justPressed.F1)
 				{
+					#if mobile
 					if (controls.mobileC)
 					{
 						touchPad.forEachAlive(function(button:TouchButton){
@@ -800,10 +801,12 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 								button.visible = !button.visible;
 						});
 					}
+					#end
 					var vis:Bool = !fullTipText.visible;
 					tipBg.visible = tipBg.active = fullTipText.visible = fullTipText.active = vis;
 				}
 
+				#if mobile
 				if (touchPad.buttonZ.justPressed)
 				{
 					if (controls.mobileC)
@@ -824,6 +827,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 					}
 					playbackSlider.value = playbackRate;
 				}
+				#end
 
 				var goingBack:Bool = false;
 				if(FlxG.keys.pressed.RBRACKET || (FlxG.keys.pressed.LBRACKET && (goingBack = true)))
@@ -921,14 +925,14 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 
 					softReloadNotes(true);
 				}
-				else if(touchPad.buttonLeft.justPressed || FlxG.keys.justPressed.A != touchPad.buttonRight.justPressed || FlxG.keys.justPressed.D && !holdingAlt)
+				else if(#if mobile touchPad.buttonLeft.justPressed || #end FlxG.keys.justPressed.A != #if mobile touchPad.buttonRight.justPressed || #end FlxG.keys.justPressed.D && !holdingAlt)
 				{
 					if(FlxG.sound.music.playing)
 						setSongPlaying(false);
 
-					var shiftAdd:Int = (touchPad.buttonY.pressed || FlxG.keys.pressed.SHIFT ? 4 : 1);
+					var shiftAdd:Int = (#if mobile touchPad.buttonY.pressed || #end FlxG.keys.pressed.SHIFT ? 4 : 1);
 
-					if(touchPad.buttonLeft.justPressed || FlxG.keys.justPressed.A)
+					if(#if mobile touchPad.buttonLeft.justPressed || #end FlxG.keys.justPressed.A)
 					{
 						if(curSec - shiftAdd < 0) shiftAdd = curSec;
 
@@ -938,7 +942,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 							Conductor.songPosition = FlxG.sound.music.time = cachedSectionTimes[curSec] - Conductor.offset + 0.000001;
 						}
 					}
-					else if(touchPad.buttonRight.justPressed || FlxG.keys.justPressed.D)
+					else if(#if mobile touchPad.buttonRight.justPressed || #end FlxG.keys.justPressed.D)
 					{
 						if(curSec + shiftAdd >= PlayState.SONG.notes.length) shiftAdd = PlayState.SONG.notes.length - curSec - 1;
 						
@@ -968,7 +972,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 					else loadSection(0);
 					Conductor.songPosition = FlxG.sound.music.time = vocals.time = opponentVocals.time = timeToGoBack;
 				}
-				else if(touchPad.buttonUp.pressed || FlxG.keys.pressed.W != touchPad.buttonDown.pressed || FlxG.keys.pressed.S || FlxG.mouse.wheel != 0)
+				else if(#if mobile touchPad.buttonUp.pressed || #end FlxG.keys.pressed.W != #if mobile touchPad.buttonDown.pressed || #end FlxG.keys.pressed.S || FlxG.mouse.wheel != 0)
 				{
 					if(FlxG.sound.music.playing)
 						setSongPlaying(false);
@@ -976,24 +980,24 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 					if(mouseSnapCheckBox.checked && FlxG.mouse.wheel != 0)
 					{
 						var snap:Float = Conductor.stepCrochet / (curQuant/16) / curZoom;
-						var timeAdd:Float = (touchPad.buttonY.pressed || FlxG.keys.pressed.SHIFT ? 4 : 1) / (holdingAlt ? 4 : 1) * -FlxG.mouse.wheel * snap;
+						var timeAdd:Float = (#if mobile touchPad.buttonY.pressed || #end FlxG.keys.pressed.SHIFT ? 4 : 1) / (holdingAlt ? 4 : 1) * -FlxG.mouse.wheel * snap;
 						var time:Float = Math.round((FlxG.sound.music.time + timeAdd) / snap) * snap;
 						if(time > 0) time += 0.000001; //goes at the start of a section more properly
 						FlxG.sound.music.time = time;
 					}
 					else
 					{
-						var speedMult:Float = (touchPad.buttonY.pressed || FlxG.keys.pressed.SHIFT ? 4 : 1) * (FlxG.mouse.wheel != 0 ? 4 : 1) / (holdingAlt ? 4 : 1);
-						if(touchPad.buttonUp.pressed || FlxG.keys.pressed.W || FlxG.mouse.wheel > 0)
+						var speedMult:Float = (#if mobile touchPad.buttonY.pressed || #end FlxG.keys.pressed.SHIFT ? 4 : 1) * (FlxG.mouse.wheel != 0 ? 4 : 1) / (holdingAlt ? 4 : 1);
+						if(#if mobile touchPad.buttonUp.pressed || #end FlxG.keys.pressed.W || FlxG.mouse.wheel > 0)
 							FlxG.sound.music.time -= Conductor.crochet * speedMult * 1.5 * elapsed / curZoom;
-						else if(touchPad.buttonDown.pressed || FlxG.keys.pressed.S || FlxG.mouse.wheel < 0)
+						else if(#if mobile touchPad.buttonDown.pressed || #end FlxG.keys.pressed.S || FlxG.mouse.wheel < 0)
 							FlxG.sound.music.time += Conductor.crochet * speedMult * 1.5 * elapsed / curZoom;
 					}
 
 					FlxG.sound.music.time = FlxMath.bound(FlxG.sound.music.time, 0, FlxG.sound.music.length - 1);
 					if(FlxG.sound.music.playing) setSongPlaying(!FlxG.sound.music.playing);
 				}
-				else if(touchPad.buttonX.justPressed || FlxG.keys.justPressed.SPACE)
+				else if(#if mobile touchPad.buttonX.justPressed || #end FlxG.keys.justPressed.SPACE)
 				{
 					setSongPlaying(!FlxG.sound.music.playing);
 				}
@@ -1028,7 +1032,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 		{
 			var doCut:Bool = false;
 			var canContinue:Bool = true;
-			if(touchPad.buttonA.justPressed || FlxG.keys.justPressed.ENTER)
+			if(#if mobile touchPad.buttonA.justPressed || #end FlxG.keys.justPressed.ENTER)
 			{
 				goToPlayState();
 				return;
@@ -1159,9 +1163,9 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 						curQuant = quantizations[Std.int(Math.min(quantizations.indexOf(curQuant) + 1, quantizations.length - 1))];
 					forceDataUpdate = true;
 				}
-				else if(touchPad.buttonV.justPressed || FlxG.keys.justPressed.Z != touchPad.buttonD.justPressed || FlxG.keys.justPressed.X) //Decrease/Increase Zoom
+				else if(#if mobile touchPad.buttonV.justPressed || #end FlxG.keys.justPressed.Z != #if mobile touchPad.buttonD.justPressed || #end FlxG.keys.justPressed.X) //Decrease/Increase Zoom
 				{
-					if(touchPad.buttonV.justPressed || FlxG.keys.justPressed.Z)
+					if(#if mobile touchPad.buttonV.justPressed || #end FlxG.keys.justPressed.Z)
 						curZoom = zoomList[Std.int(Math.max(zoomList.indexOf(curZoom) - 1, 0))];
 					else
 						curZoom = zoomList[Std.int(Math.min(zoomList.indexOf(curZoom) + 1, zoomList.length - 1))];
@@ -1265,7 +1269,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 				{
 					var diffX:Float = touch.x - gridBg.x;
 					var diffY:Float = touch.y - gridBg.y;
-					if(!touchPad.buttonY.pressed)
+					#if mobile if(!touchPad.buttonY.pressed) #end
 						diffY -= diffY % (GRID_SIZE / (curQuant/16));
 		
 					if(nextGridBg.visible) diffY = Math.min(diffY, gridBg.height + nextGridBg.height);
@@ -1280,7 +1284,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 					if(SHOW_EVENT_COLUMN)
 						noteData--;
 		
-					if(touchPad.buttonY.pressed || touch.y >= gridBg.y || !prevGridBg.visible)
+					if(#if mobile touchPad.buttonY.pressed || #end touch.y >= gridBg.y || !prevGridBg.visible)
 						dummyArrow.y = gridBg.y + diffY;
 					else
 					{
@@ -1371,7 +1375,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 							var closest = closeNotes[0];
 							if(closest != null && (!closest.isEvent || !lockedEvents))
 							{
-								if(touchPad.buttonH.pressed || holdingAlt) // Select Note/Event
+								if(#if mobile touchPad.buttonH.pressed || #end holdingAlt) // Select Note/Event
 								{
 									var sel = selectedNotes.copy();
 									if(!selectedNotes.contains(closest))
@@ -1379,7 +1383,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 										selectedNotes.push(closest);
 										addUndoAction(SELECT_NOTE, {old: sel, current: selectedNotes.copy()});
 									}
-									else if(!touchPad.buttonH.pressed || !holdingAlt)
+									else if(#if mobile !touchPad.buttonH.pressed || #end !holdingAlt)
 									{
 										resetSelectedNotes();
 										selectedNotes.remove(closest);
@@ -1468,7 +1472,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 				}
 				else if(!ignoreClickForThisFrame)
 				{
-					if(touch.justPressed && !touchPad.buttonH.pressed)
+					if(touch.justPressed #if mobile && !touchPad.buttonH.pressed #end)
 						resetSelectedNotes();
 		
 					dummyArrow.visible = false;
@@ -1764,9 +1768,9 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 			var sineValue:Float = 0.75 + Math.cos(Math.PI * noteSelectionSine * (isMovingNotes ? 8 : 2)) / 4;
 			//trace(sineValue);
 
-			var qPress = (touchPad.buttonUp2.justPressed || FlxG.keys.justPressed.Q);
-			var ePress = (touchPad.buttonDown2.justPressed || FlxG.keys.justPressed.E);
-			var addSus = (touchPad.buttonY.pressed || FlxG.keys.pressed.SHIFT ? 4 : 1) * (Conductor.stepCrochet / 2);
+			var qPress = (#if mobile touchPad.buttonUp2.justPressed || #end FlxG.keys.justPressed.Q);
+			var ePress = (#if mobile touchPad.buttonDown2.justPressed || #end FlxG.keys.justPressed.E);
+			var addSus = (#if mobile touchPad.buttonY.pressed || #end FlxG.keys.pressed.SHIFT ? 4 : 1) * (Conductor.stepCrochet / 2);
 			if(qPress) addSus *= -1;
 
 			if(qPress != ePress && selectedNotes.length != 1)

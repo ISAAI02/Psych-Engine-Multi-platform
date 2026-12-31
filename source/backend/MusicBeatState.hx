@@ -26,12 +26,15 @@ class MusicBeatState extends FlxState
 
 	public function addTouchPad(DPad:String, Action:String)
 	{
+		#if mobile
 		touchPad = new TouchPad(DPad, Action);
 		add(touchPad);
+		#end
 	}
 
 	public function removeTouchPad()
 	{
+		#if mobile
 		if (touchPad != null)
 		{
 			remove(touchPad);
@@ -43,10 +46,12 @@ class MusicBeatState extends FlxState
 			FlxG.cameras.remove(touchPadCam);
 			touchPadCam = FlxDestroyUtil.destroy(touchPadCam);
 		}
+		#end
 	}
 
 	public function addMobileControls(defaultDrawTarget:Bool = false):Void
 	{
+		#if mobile
 		var extraMode = MobileData.extraActions.get(ClientPrefs.data.extraButtons);
 
 		switch (MobileData.mode)
@@ -71,10 +76,12 @@ class MusicBeatState extends FlxState
 		mobileControls.instance.cameras = [mobileControlsCam];
 		mobileControls.instance.visible = false;
 		add(mobileControls.instance);
+		#end
 	}
 
 	public function removeMobileControls()
 	{
+		#if mobile
 		if (mobileControls != null)
 		{
 			remove(mobileControls.instance);
@@ -87,10 +94,12 @@ class MusicBeatState extends FlxState
 			FlxG.cameras.remove(mobileControlsCam);
 			mobileControlsCam = FlxDestroyUtil.destroy(mobileControlsCam);
 		}
+		#end
 	}
 
 	public function addTouchPadCamera(defaultDrawTarget:Bool = false):Void
 	{
+		#if mobile
 		if (touchPad != null)
 		{
 			touchPadCam = new FlxCamera();
@@ -98,6 +107,7 @@ class MusicBeatState extends FlxState
 			FlxG.cameras.add(touchPadCam, defaultDrawTarget);
 			touchPad.cameras = [touchPadCam];
 		}
+		#end
 	}
 
 	override function destroy()

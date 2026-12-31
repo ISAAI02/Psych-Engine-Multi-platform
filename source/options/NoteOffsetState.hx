@@ -136,7 +136,9 @@ class NoteOffsetState extends MusicBeatState
 		timeTxt.visible = false;
 		timeTxt.cameras = [camHUD];
 
+		#if android
 		BluetoothAudioUtil.refreshState();
+		#end
 		_editingBluetoothOffset = isBluetoothOffsetMode();
 		barPercent = _editingBluetoothOffset ? ClientPrefs.data.bluetoothOffset : ClientPrefs.data.noteOffset;
 		updateNoteDelay();
@@ -360,7 +362,7 @@ class NoteOffsetState extends MusicBeatState
 				}
 			}
 
-			if(controls.RESET || touchPad.buttonC.justPressed)
+			if(controls.RESET #if mobile || touchPad.buttonC.justPressed #end)
 			{
 				for (i in 0...ClientPrefs.data.comboOffset.length)
 				{
@@ -371,7 +373,9 @@ class NoteOffsetState extends MusicBeatState
 		}
 		else
 		{
+		#if android
 			BluetoothAudioUtil.poll(elapsed, 0.5);
+			#end
 			var btNow:Bool = isBluetoothOffsetMode();
 			if (btNow != _editingBluetoothOffset)
 			{
@@ -408,7 +412,7 @@ class NoteOffsetState extends MusicBeatState
 				updateNoteDelay();
 			}
 
-			if(controls.RESET || touchPad.buttonC.justPressed)
+			if(controls.RESET #if mobile || touchPad.buttonC.justPressed #end)
 			{
 				holdTime = 0;
 				barPercent = 0;

@@ -477,7 +477,7 @@ class DialogueCharacterEditorState extends MusicBeatState implements PsychUIEven
 		if(PsychUIInputText.focusOn == null)
 		{
 			ClientPrefs.toggleVolumeKeys(true);
-			if((FlxG.keys.justPressed.SPACE || touchPad.buttonA.justPressed) && UI_mainbox.selectedName == 'Character') {
+			if((FlxG.keys.justPressed.SPACE #if mobile || touchPad.buttonA.justPressed #end) && UI_mainbox.selectedName == 'Character') {
 				character.playAnim(character.jsonFile.animations[curAnim].anim);
 				daText.resetDialogue();
 				updateTextBox();
@@ -486,7 +486,7 @@ class DialogueCharacterEditorState extends MusicBeatState implements PsychUIEven
 			//lots of Ifs lol get trolled
 			var offsetAdd:Int = 1;
 			var speed:Float = 300;
-			if(FlxG.keys.pressed.SHIFT || touchPad.buttonZ.pressed) {
+			if(FlxG.keys.pressed.SHIFT #if mobile || touchPad.buttonZ.pressed #end) {
 				speed = 1200;
 				offsetAdd = 10;
 			}
@@ -506,8 +506,8 @@ class DialogueCharacterEditorState extends MusicBeatState implements PsychUIEven
 			if(UI_mainbox.selectedName == 'Animations' && curSelectedAnim != null && character.dialogueAnimations.exists(curSelectedAnim)) {
 				var moved:Bool = false;
 				var animShit:DialogueAnimArray = character.dialogueAnimations.get(curSelectedAnim);
-				var controlArrayLoop:Array<Bool> = [FlxG.keys.justPressed.A || touchPad.buttonLeft2.justPressed, FlxG.keys.justPressed.W || touchPad.buttonUp2.justPressed, FlxG.keys.justPressed.D || touchPad.buttonRight2.justPressed, FlxG.keys.justPressed.S || touchPad.buttonDown2.justPressed];
-				var controlArrayIdle:Array<Bool> = [FlxG.keys.justPressed.LEFT || touchPad.buttonLeft.justPressed, FlxG.keys.justPressed.UP || touchPad.buttonUp.justPressed, FlxG.keys.justPressed.RIGHT || touchPad.buttonRight.justPressed, FlxG.keys.justPressed.DOWN || touchPad.buttonDown.justPressed];
+				var controlArrayLoop:Array<Bool> = [FlxG.keys.justPressed.A #if mobile || touchPad.buttonLeft2.justPressed #end, FlxG.keys.justPressed.W #if mobile || touchPad.buttonUp2.justPressed #end, FlxG.keys.justPressed.D #if mobile || touchPad.buttonRight2.justPressed #end, FlxG.keys.justPressed.S #if mobile || touchPad.buttonDown2.justPressed #end];
+				var controlArrayIdle:Array<Bool> = [FlxG.keys.justPressed.LEFT #if mobile || touchPad.buttonLeft.justPressed #end, FlxG.keys.justPressed.UP #if mobile || touchPad.buttonUp.justPressed #end, FlxG.keys.justPressed.RIGHT #if mobile || touchPad.buttonRight.justPressed #end, FlxG.keys.justPressed.DOWN #if mobile || touchPad.buttonDown.justPressed #end];
 				for (i in 0...controlArrayLoop.length) {
 					if(controlArrayLoop[i]) {
 						if(i % 2 == 1) {
@@ -545,7 +545,7 @@ class DialogueCharacterEditorState extends MusicBeatState implements PsychUIEven
 				camGame.zoom += elapsed * camGame.zoom;
 				if(camGame.zoom > 1) camGame.zoom = 1;
 			}
-			if(FlxG.keys.justPressed.H || touchPad.buttonY.justPressed) {
+			if(FlxG.keys.justPressed.H #if mobile || touchPad.buttonY.justPressed #end) {
 				if(UI_mainbox.selectedName == 'Animations') {
 					currentGhosts++;
 					if(currentGhosts > 2) currentGhosts = 0;
@@ -558,7 +558,7 @@ class DialogueCharacterEditorState extends MusicBeatState implements PsychUIEven
 					hudGroup.visible = !hudGroup.visible;
 				}
 			}
-			if(FlxG.keys.justPressed.R || touchPad.buttonX.justPressed) {
+			if(FlxG.keys.justPressed.R #if mobile || touchPad.buttonX.justPressed #end) {
 				camGame.zoom = 1;
 				mainGroup.setPosition(0, 0);
 				hudGroup.visible = true;
@@ -620,7 +620,7 @@ class DialogueCharacterEditorState extends MusicBeatState implements PsychUIEven
 				}
 			}
 
-			if(FlxG.keys.justPressed.ESCAPE || touchPad.buttonB.justPressed) {
+			if(FlxG.keys.justPressed.ESCAPE #if mobile || touchPad.buttonB.justPressed #end) {
 				if(!unsavedProgress)
 				{
 					MusicBeatState.switchState(new states.editors.MasterEditorMenu());

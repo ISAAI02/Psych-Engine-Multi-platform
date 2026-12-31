@@ -339,44 +339,62 @@ class HScript extends Iris
 		set('parentLua', parentLua);
 
 		set("addTouchPad", (DPadMode:String, ActionMode:String) -> {
+			#if mobile
 			PlayState.instance.makeLuaTouchPad(DPadMode, ActionMode);
 			PlayState.instance.addLuaTouchPad();
+			#end
 		  });
   
 		set("removeTouchPad", () -> {
+			#if mobile
 			PlayState.instance.removeLuaTouchPad();
+			#end
 		});
   
 		set("addTouchPadCamera", () -> {
+			#if mobile
 			if(PlayState.instance.luaTouchPad == null){
 				FunkinLua.luaTrace('addTouchPadCamera: TPAD does not exist.');
 				return;
 			}
 			PlayState.instance.addLuaTouchPadCamera();
+			#end
 		});
   
 		set("touchPadJustPressed", function(button:Dynamic):Bool {
+			#if mobile
 			if(PlayState.instance.luaTouchPad == null){
 			  //FunkinLua.luaTrace('touchPadJustPressed: TPAD does not exist.');
 			  return false;
 			}
-		  return PlayState.instance.luaTouchPadJustPressed(button);
+			return PlayState.instance.luaTouchPadJustPressed(button);
+			#else
+			return false;
+			#end
 		});
   
 		set("touchPadPressed", function(button:Dynamic):Bool {
+			#if mobile
 			if(PlayState.instance.luaTouchPad == null){
 				//FunkinLua.luaTrace('touchPadPressed: TPAD does not exist.');
 				return false;
 			}
 			return PlayState.instance.luaTouchPadPressed(button);
+			#else
+			return false;
+			#end
 		});
   
 		set("touchPadJustReleased", function(button:Dynamic):Bool {
+			#if mobile
 			if(PlayState.instance.luaTouchPad == null){
 				//FunkinLua.luaTrace('touchPadJustReleased: TPAD does not exist.');
 				return false;
 			}
 			return PlayState.instance.luaTouchPadJustReleased(button);
+			#else
+			return false;
+			#end
 		});
 		#else
 		set('parentLua', null);
@@ -386,6 +404,7 @@ class HScript extends Iris
 		set('controls', Controls.instance);
 
 		var hscriptSwitchPad = function(mode:Dynamic):Bool {
+			#if mobile
 			if (PlayState.instance != null)
 				return PlayState.instance.setMobileControlsMode(mode);
 			var parsed:Int = MobileData.parseMode(mode);
@@ -393,6 +412,9 @@ class HScript extends Iris
 				return false;
 			MobileData.forcedMode = parsed;
 			return true;
+			#else
+			return false;
+			#end
 		};
 		set('setMobileControlsMode', hscriptSwitchPad);
 		set('changeMobileControls', hscriptSwitchPad);
@@ -400,14 +422,18 @@ class HScript extends Iris
 		set('getMobileControlsMode', () -> MobileData.modeToString(MobileData.mode));
 		set('getMobileControlsID', () -> MobileData.mode);
 		set('vibrate', function(?duration:Null<Float>, ?period:Null<Float>, ?amplitude:Null<Float>) {
+			#if (FEATURE_HAPTICS || winrt)
 			HapticUtil.vibrateLegacy(duration, period, amplitude);
+			#end
 		});
 		set('vibrateHaptics', function(?duration:Null<Float>, ?amplitude:Null<Float>, ?period:Null<Float>, ?sharpness:Null<Float>) {
+			#if (FEATURE_HAPTICS || winrt)
 			var dur:Float = (duration != null) ? duration : 0.1;
 			var amp:Float = (amplitude != null) ? amplitude : 0.5;
 			var per:Float = (period != null) ? period : 0.0;
 			var shp:Float = (sharpness != null) ? sharpness : 0.5;
 			HapticUtil.vibrate(per, dur, amp, shp, false);
+			#end
 		});
 		set('setHapticsIntensity', function(?intensity:Null<Float>) {
 			if (intensity != null)

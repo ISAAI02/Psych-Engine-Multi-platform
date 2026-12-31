@@ -218,7 +218,7 @@ class MenuCharacterEditorState extends MusicBeatState implements PsychUIEventHan
 		if(PsychUIInputText.focusOn == null)
 		{
 			ClientPrefs.toggleVolumeKeys(true);
-			if(FlxG.keys.justPressed.ESCAPE || touchPad.buttonB.justPressed) {
+			if(FlxG.keys.justPressed.ESCAPE #if mobile || touchPad.buttonB.justPressed #end) {
 				if(!unsavedProgress)
 				{
 					MusicBeatState.switchState(new states.editors.MasterEditorMenu());
@@ -228,26 +228,26 @@ class MenuCharacterEditorState extends MusicBeatState implements PsychUIEventHan
 			}
 
 			var shiftMult:Int = 1;
-			if(FlxG.keys.pressed.SHIFT || touchPad.buttonA.pressed) shiftMult = 10;
+			if(FlxG.keys.pressed.SHIFT #if mobile || touchPad.buttonA.pressed #end) shiftMult = 10;
 
-			if(FlxG.keys.justPressed.LEFT || touchPad.buttonLeft.justPressed) {
+			if(FlxG.keys.justPressed.LEFT #if mobile || touchPad.buttonLeft.justPressed #end) {
 				characterFile.position[0] += shiftMult;
 				updateOffset();
 			}
-			if(FlxG.keys.justPressed.RIGHT || touchPad.buttonRight.justPressed) {
+			if(FlxG.keys.justPressed.RIGHT #if mobile || touchPad.buttonRight.justPressed #end) {
 				characterFile.position[0] -= shiftMult;
 				updateOffset();
 			}
-			if(FlxG.keys.justPressed.UP || touchPad.buttonUp.justPressed) {
+			if(FlxG.keys.justPressed.UP #if mobile || touchPad.buttonUp.justPressed #end) {
 				characterFile.position[1] += shiftMult;
 				updateOffset();
 			}
-			if(FlxG.keys.justPressed.DOWN || touchPad.buttonDown.justPressed) {
+			if(FlxG.keys.justPressed.DOWN #if mobile || touchPad.buttonDown.justPressed #end) {
 				characterFile.position[1] -= shiftMult;
 				updateOffset();
 			}
 
-			if((FlxG.keys.justPressed.SPACE || touchPad.buttonC.justPressed) && characterTypeRadio.checked == 1) {
+			if((FlxG.keys.justPressed.SPACE #if mobile || touchPad.buttonC.justPressed #end) && characterTypeRadio.checked == 1) {
 				grpWeekCharacters.members[characterTypeRadio.checked].animation.play('confirm', true);
 			}
 		}
