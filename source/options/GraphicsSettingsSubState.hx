@@ -64,7 +64,6 @@ class GraphicsSettingsSubState extends BaseOptionsMenu
 			"If checked, this works around the game becoming \"slow\" and \"smooth\" when the current FPS is lower than the FPS cap.",
 			'fpsRework',
 			BOOL);
-		option.onChange = onChangeFramerate;
 		addOption(option);
 
 		super();
@@ -84,7 +83,26 @@ class GraphicsSettingsSubState extends BaseOptionsMenu
 
 	function onChangeFramerate()
 	{
-		ClientPrefs.applyFramerate();
+		if(ClientPrefs.data.framerate > FlxG.drawFramerate)
+		{
+			if (ClientPrefs.data.fpsRework)
+				FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
+			else
+			{
+				FlxG.updateFramerate = ClientPrefs.data.framerate;
+				FlxG.drawFramerate = ClientPrefs.data.framerate;
+			}
+		}
+		else
+		{
+			if (ClientPrefs.data.fpsRework)
+				FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
+			else
+			{
+				FlxG.drawFramerate = ClientPrefs.data.framerate;
+				FlxG.updateFramerate = ClientPrefs.data.framerate;
+			}
+		}
 	}
 
 	override function changeSelection(change:Int = 0)
