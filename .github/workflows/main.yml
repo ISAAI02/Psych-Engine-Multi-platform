@@ -2,7 +2,7 @@ name: Build
 
 on:
   push:
-    branches: [ main ]
+    branches: [ main, modchart-opt-test ]
   pull_request:
     branches: [ main ]
   workflow_dispatch:
@@ -243,10 +243,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           if ((Test-Path "C:\haxelib\lime") -and (Test-Path "C:\haxelib\hxcpp")) {
             Write-Host "Restored partial Haxelib cache; resetting tracked git files before re-applying toolchain patches..."
-            if (-not (Test-Path "C:\haxelib\funkin-modchart")) {
-              Write-Host "Installing funkin-modchart (1.2.5)..."
-              & haxelib git funkin-modchart https://github.com/TheoDevelops/FunkinModchart f25bad05291666afde690d9285348880f2311781 --quiet --skip-dependencies
-            }
+            Write-Host "Installing optimized funkin-modchart (4c60d20)..."
+            & haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized 4c60d20f5f69c427b719fbb5461a07de73d5603f --quiet --skip-dependencies
             foreach ($lib in @("lime", "hxcpp", "linc_luajit")) {
               $gitDir = "C:\haxelib\$lib\git"
               if (Test-Path (Join-Path $gitDir ".git")) {
