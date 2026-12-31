@@ -3046,6 +3046,7 @@ class PlayState extends MusicBeatState
 		return -1;
 	}
 
+	#if mobile
 	private function onButtonPress(button:TouchButton):Void
 	{
 		if (button.IDs.filter(id -> id.toString().startsWith("EXTRA")).length > 0)
@@ -3068,6 +3069,7 @@ class PlayState extends MusicBeatState
 			keyReleased(buttonCode);
 		callOnScripts('onButtonRelease', [buttonCode]);
 	}
+	#end
 
 	// Hold notes
 	private function keysCheck():Void

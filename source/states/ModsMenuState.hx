@@ -976,6 +976,7 @@ class MenuButton extends FlxSpriteGroup
 			return;
 		}
 
+		#if mobile
 		if (Controls.instance.mobileC) {
 			if(!ignoreCheck)
 				onFocus = TouchUtil.overlaps(this);
@@ -990,7 +991,7 @@ class MenuButton extends FlxSpriteGroup
 				_needACheck = false;
 				setButtonVisibility(TouchUtil.overlaps(this));
 			}
-		} else {
+		} else #end {
 			if(!ignoreCheck && !Controls.instance.controllerMode && (FlxG.mouse.justPressed || FlxG.mouse.justMoved) && FlxG.mouse.visible)
 				onFocus = FlxG.mouse.overlaps(this);
 			

@@ -47,6 +47,7 @@ class MobileFunctions
 
 		var switchPadCallback = function(mode:Dynamic):Bool
 		{
+			#if mobile
 			if (PlayState.instance != null)
 				return PlayState.instance.setMobileControlsMode(mode);
 
@@ -58,6 +59,9 @@ class MobileFunctions
 			}
 			MobileData.forcedMode = parsed;
 			return true;
+			#else
+			return false;
+			#end
 		};
 		Lua_helper.add_callback(lua, 'setMobileControlsMode', switchPadCallback);
 		Lua_helper.add_callback(lua, 'changeMobileControls', switchPadCallback);

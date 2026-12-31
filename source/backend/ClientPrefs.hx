@@ -310,7 +310,11 @@ class ClientPrefs {
 
 	inline public static function getEffectiveNoteOffset():Int
 	{
+		#if android
 		return data.noteOffset + BluetoothAudioUtil.getActiveBluetoothOffset();
+		#else
+		return data.noteOffset;
+		#end
 	}
 
 	public static function applyVSync(enabled:Bool):Void

@@ -61,10 +61,13 @@ class DeviceNotifyManager
 		LimeGamepad.onConnect.add(registerDesktopGamepad);
 		#end
 
+		#if android
 		if (FlxG.stage != null)
 			FlxG.stage.addEventListener(Event.ENTER_FRAME, onEnterFrame);
+		#end
 	}
 
+	#if android
 	static function onEnterFrame(e:Event):Void
 	{
 		var now:Int = Lib.getTimer();
@@ -72,7 +75,6 @@ class DeviceNotifyManager
 			return;
 		_lastCheckTime = now;
 
-		#if android
 		var rawEvents:String = BluetoothAudioUtil.pollDeviceEvents();
 		if (rawEvents != null && rawEvents.length > 0)
 		{
@@ -92,8 +94,8 @@ class DeviceNotifyManager
 				}
 			}
 		}
-		#end
 	}
+	#end
 
 	public static function showNotification(connected:Bool, isHeadphones:Bool, deviceName:String):Void
 	{
