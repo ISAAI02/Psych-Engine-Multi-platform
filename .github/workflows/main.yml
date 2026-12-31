@@ -304,7 +304,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: export/release/winrt/obj
-          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'source_uwp/**', 'templates_uwp/**', 'setup/patch-hxcpp-sys.ps1') }}
+          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'source_shared_override/**', 'source_uwp/**', 'templates_uwp/**', 'setup/patch-hxcpp-sys.ps1') }}
           restore-keys: |
             uwp-psych-obj-v2-
       - name: Patch HXCPP WinRT Sys.cpp Heap Overrun

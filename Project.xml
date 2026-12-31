@@ -70,6 +70,7 @@
 	<set name="BUILD_DIR" value="export/32bit" if="32bits" />
 
 	<classpath name="source" />
+	<classpath name="source_shared_override" if="android || winrt" />
 	<classpath name="source_android" if="android" />
 	<classpath name="source_uwp" if="winrt" />
 	<template path="templates" if="android" />

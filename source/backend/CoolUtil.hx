@@ -9,9 +9,12 @@ import lime.utils.Assets as LimeAssets;
 class CoolUtil
 {
 	public static function checkForUpdates(url:String = null):String {
+		var version:String = states.MainMenuState.psychEngineVersion.trim();
+		#if winrt
+		return version;
+		#else
 		if (url == null || url.length == 0)
 			url = "https://raw.githubusercontent.com/ISAAI02/FNF-PsychEngine-Mobile-1.0.4/main/gitVersion.txt";
-		var version:String = states.MainMenuState.psychEngineVersion.trim();
 		if(ClientPrefs.data.checkForUpdates) {
 			trace('checking for updates...');
 			var http = new haxe.Http(url);
@@ -49,6 +52,7 @@ class CoolUtil
 			}
 		}
 		return version;
+		#end
 	}
 	inline public static function quantize(f:Float, snap:Float){
 		// changed so this actually works lol
@@ -64,7 +68,7 @@ class CoolUtil
 	{
 		var daList:String = null;
 		#if (sys && MODS_ALLOWED)
-		if(FileSystem.exists(path)) daList = File.getContent(path);
+		if(#if winrt Paths.fastModOrDiskExists(path) #else FileSystem.exists(path) #end) daList = #if winrt Paths.getCachedText(path) #else File.getContent(path) #end;
 		else if(Assets.exists(path)) daList = Assets.getText(path);
 		#else
 		if(Assets.exists(path)) daList = Assets.getText(path);
@@ -165,7 +169,7 @@ class CoolUtil
 	}
 
 	inline public static function openFolder(folder:String, absolute:Bool = false) {
-		#if sys
+		#if (sys && !winrt)
 			if(!absolute) folder =  Sys.getCwd() + '$folder';
 
 			folder = folder.replace('/', '\\');
@@ -179,7 +183,7 @@ class CoolUtil
 			Sys.command(command, [folder]);
 			trace('$command $folder');
 		#else
-			FlxG.error("Platform is not supported for CoolUtil.openFolder");
+			FlxG.log.error("Platform is not supported for CoolUtil.openFolder");
 		#end
 	}
 
@@ -217,11 +221,23 @@ class CoolUtil
 
 	public static function showPopUp(message:String, title:String):Void
 	{
+		#if winrt
+		try
+		{
+			if (FlxG.stage != null && FlxG.stage.window != null)
+				FlxG.stage.window.alert(message, title);
+		}
+		catch (e:Dynamic)
+		{
+			trace('[$title] $message');
+		}
+		#else
 		/*#if android
 		AndroidTools.showAlertDialog(title, message, {name: "OK", func: null}, null);
 		#else*/
 		FlxG.stage.window.alert(message, title);
 		//#end
+		#end
 	}
 
 	#if cpp

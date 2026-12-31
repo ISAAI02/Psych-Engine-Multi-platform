@@ -178,12 +178,14 @@ class CharacterEditorState extends MusicBeatState implements PsychUIEventHandler
 		addTouchPad('LEFT_FULL', 'CHARACTER_EDITOR');
 		addTouchPadCamera();
 
+		#if mobile
 		if (controls.mobileC)
 		{
 			FlxG.stage.addEventListener(MouseEvent.MOUSE_DOWN, onMouseEvent);
 			FlxG.stage.addEventListener(MouseEvent.MOUSE_MOVE, onMouseEvent);
 			FlxG.stage.addEventListener(MouseEvent.MOUSE_UP, onMouseEvent);
 		}
+		#end
 
 		if(ClientPrefs.data.cacheOnGPU) Paths.clearUnusedMemory();
 
@@ -1375,8 +1377,22 @@ class CharacterEditorState extends MusicBeatState implements PsychUIEventHandler
 		}
 	}
 
+	override function destroy()
+	{
+		#if mobile
+		if (FlxG.stage != null)
+		{
+			FlxG.stage.removeEventListener(MouseEvent.MOUSE_DOWN, onMouseEvent);
+			FlxG.stage.removeEventListener(MouseEvent.MOUSE_MOVE, onMouseEvent);
+			FlxG.stage.removeEventListener(MouseEvent.MOUSE_UP, onMouseEvent);
+		}
+		#end
+		super.destroy();
+	}
+
 	function onMouseEvent(e:MouseEvent):Void
 	{
+		#if mobile
 		if (touchPad != null && !touchPad.anyPressed([ANY]))
 			switch (e.type)
 			{
@@ -1394,5 +1410,6 @@ class CharacterEditorState extends MusicBeatState implements PsychUIEventHandler
 				case MouseEvent.MOUSE_UP:
 					isDragging = false;
 			}
+		#end
 	}
 }

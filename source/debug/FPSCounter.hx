@@ -12,7 +12,7 @@ import lime.system.System as LimeSystem;
 	The FPS class provides an easy-to-use monitor to display
 	the current frame rate of an OpenFL project
 **/
-#if cpp
+#if (cpp && !winrt)
 #if windows
 @:cppFileCode('#include <windows.h>')
 #elseif (ios || mac)
@@ -20,6 +20,46 @@ import lime.system.System as LimeSystem;
 #else
 @:headerInclude('sys/utsname.h')
 #end
+#elseif (cpp && winrt)
+@:cppFileCode('
+#include <Windows.h>
+#include <gamingdeviceinformation.h>
+#include <string>
+#include <cstdlib>
+static std::string detectUwpOsName()
+{
+	GAMING_DEVICE_MODEL_INFORMATION info = {};
+	if (SUCCEEDED(GetGamingDeviceModelInformation(&info)) && info.vendorId == 0xC2EC5032u)
+	{
+		switch ((uint32_t)info.deviceId)
+		{
+			case 0x2F7A3DFFu: return "Xbox Series X";
+			case 0xDE8A5661u: return "Xbox Series X DevKit";
+			case 0x1D27FABBu: return "Xbox Series S";
+			case 0x5AD617C7u:
+			case 0x10F7CDE3u: return "Xbox One X";
+			case 0x2A7361D9u: return "Xbox One S";
+			case 0x768BAE26u: return "Xbox One";
+			default: break;
+		}
+	}
+	try {
+		auto vi = Windows::System::Profile::AnalyticsInfo::VersionInfo;
+		if (vi != nullptr && vi->DeviceFamily != nullptr) {
+			std::wstring fam = vi->DeviceFamily->Data();
+			if (fam == L"Windows.Xbox") {
+				return "Xbox";
+			}
+			if (vi->DeviceFamilyVersion != nullptr) {
+				uint64_t v = _wcstoui64(vi->DeviceFamilyVersion->Data(), nullptr, 10);
+				uint32_t build = (uint32_t)((v >> 16) & 0xFFFFu);
+				return (build >= 22000u) ? "Windows 11" : "Windows 10";
+			}
+		}
+	} catch (...) {}
+	return "Windows UWP";
+}
+')
 #end
 class FPSCounter extends TextField
 {
@@ -46,10 +86,14 @@ class FPSCounter extends TextField
 		super();
 
 		#if !officialBuild
+		#if winrt
+		os = '\nOS: ' + getUwpOsName() #if cpp + ' ${getArch() != "Unknown" ? getArch() : ""}' #end;
+		#else
 		if (LimeSystem.platformName == LimeSystem.platformVersion || LimeSystem.platformVersion == null)
 			os = '\nOS: ${LimeSystem.platformName}' #if cpp + ' ${getArch() != 'Unknown' ? getArch() : ''}' #end;
 		else
 			os = '\nOS: ${LimeSystem.platformName}' #if cpp + ' ${getArch() != 'Unknown' ? getArch() : ''}' #end + ' - ${LimeSystem.platformVersion}';
+		#end
 		#end
 
 		positionFPS(x, y);
@@ -57,8 +101,24 @@ class FPSCounter extends TextField
 		currentFPS = 0;
 		selectable = false;
 		mouseEnabled = false;
+		#if winrt
+		var fpsFont:String = "_sans";
+		try
+		{
+			var embeddedFont = openfl.utils.Assets.getFont("assets/fonts/vcr.ttf");
+			if (embeddedFont != null && embeddedFont.fontName != null)
+			{
+				fpsFont = embeddedFont.fontName;
+				embedFonts = true;
+			}
+		}
+		catch (e:Dynamic) {}
+		defaultTextFormat = new TextFormat(fpsFont, 16, color);
+		autoSize = LEFT;
+		#else
 		defaultTextFormat = new TextFormat("_sans", 14, color);
 		width = FlxG.width;
+		#end
 		multiline = true;
 		text = "FPS: ";
 
@@ -84,6 +144,31 @@ class FPSCounter extends TextField
 	var deltaTimeout:Float = 0.0;
 	private override function __enterFrame(deltaTime:Float):Void
 	{
+		#if winrt
+		if (FlxG.fixedTimestep)
+			FlxG.fixedTimestep = false;
+		if (FlxG.stage != null && FlxG.stage.window != null && FlxG.stage.window.frameRate != ClientPrefs.data.framerate)
+			FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
+
+		final now:Float = haxe.Timer.stamp() * 1000;
+		times.push(now);
+		while (times.length > 0 && times[0] < now - 1000)
+			times.shift();
+		if (deltaTimeout < 50)
+		{
+			deltaTimeout += deltaTime;
+			return;
+		}
+
+		currentFPS = times.length < FlxG.updateFramerate ? times.length : FlxG.updateFramerate;
+		if (ClientPrefs.data.framerate == 120 && currentFPS >= 118)
+			currentFPS = 120;
+		else if (ClientPrefs.data.framerate == 60 && currentFPS == 59)
+			currentFPS = 60;
+		deltaTimeout = 0.0;
+		updateText();
+		return;
+		#end
 		if (ClientPrefs.data.fpsRework)
 		{
 			// Flixel keeps reseting this to 60 on focus gained
@@ -141,7 +226,7 @@ class FPSCounter extends TextField
 	}
 
 	#if cpp
-	#if windows
+	#if (windows && !winrt)
 	@:functionCode('
 		SYSTEM_INFO osInfo;
 
@@ -168,7 +253,7 @@ class FPSCounter extends TextField
 		const NXArchInfo *archInfo = NXGetLocalArchInfo();
     	return ::String(archInfo == NULL ? "Unknown" : archInfo->name);
 	')
-	#else
+	#elseif !winrt
 	@:functionCode('
 		struct utsname osInfo{};
 		uname(&osInfo);
@@ -176,9 +261,31 @@ class FPSCounter extends TextField
 	')
 	#end
 	@:noCompletion
+	private function getUwpOsName():String
+	{
+		#if (cpp && winrt)
+		return untyped __cpp__('::String(detectUwpOsName().c_str())');
+		#else
+		return "Windows UWP";
+		#end
+	}
+
+	@:noCompletion
 	private function getArch():String
 	{
+		#if winrt
+		#if HXCPP_ARM64
+		return "ARM64";
+		#elseif HXCPP_M64
+		return "x86_64";
+		#elseif HXCPP_M32
+		return "x86";
+		#else
 		return "Unknown";
+		#end
+		#else
+		return "Unknown";
+		#end
 	}
 	#end
 }

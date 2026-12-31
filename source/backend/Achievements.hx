@@ -207,8 +207,17 @@ class Achievements {
 	}
 
 	#if MODS_ALLOWED
+	#if winrt
+	public static var modsAchievementsDirty:Bool = true;
+	#end
 	public static function reloadList()
 	{
+		#if winrt
+		if (!modsAchievementsDirty)
+			return;
+		modsAchievementsDirty = false;
+		#end
+
 		// remove modded achievements
 		if((_sortID + 1) > _originalLength)
 			for (key => value in achievements)
@@ -231,9 +240,9 @@ class Achievements {
 	inline static function loadAchievementJson(path:String, addMods:Bool = true)
 	{
 		var retVal:Array<Dynamic> = null;
-		if(FileSystem.exists(path)) {
+		if(#if winrt Paths.fastExists(path) #else FileSystem.exists(path) #end) {
 			try {
-				var rawJson:String = File.getContent(path).trim();
+				var rawJson:String = (#if winrt Paths.getCachedText(path) #else File.getContent(path) #end).trim();
 				if(rawJson != null && rawJson.length > 0) retVal = tjson.TJSON.parse(rawJson); //Json.parse('{"achievements": $rawJson}').achievements;
 				
 				if(addMods && retVal != null)
