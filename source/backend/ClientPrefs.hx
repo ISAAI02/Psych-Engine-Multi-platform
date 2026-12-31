@@ -251,21 +251,7 @@ class ClientPrefs {
 		}
 		#end
 
-		if (data.fpsRework)
-			FlxG.stage.window.frameRate = data.framerate;
-		else
-		{
-			if (data.framerate > FlxG.drawFramerate)
-			{
-				FlxG.updateFramerate = data.framerate;
-				FlxG.drawFramerate = data.framerate;
-			}
-			else
-			{
-				FlxG.drawFramerate = data.framerate;
-				FlxG.updateFramerate = data.framerate;
-			}
-		}
+		applyFramerate();
 
 		if(FlxG.save.data.gameplaySettings != null)
 		{
@@ -311,6 +297,23 @@ class ClientPrefs {
 	inline public static function getEffectiveNoteOffset():Int
 	{
 		return data.noteOffset + BluetoothAudioUtil.getActiveBluetoothOffset();
+	}
+
+	public static function applyFramerate():Void
+	{
+		final targetFps:Int = data.framerate;
+		if (targetFps > FlxG.drawFramerate)
+		{
+			FlxG.updateFramerate = targetFps;
+			FlxG.drawFramerate = targetFps;
+		}
+		else
+		{
+			FlxG.drawFramerate = targetFps;
+			FlxG.updateFramerate = targetFps;
+		}
+		if (FlxG.stage != null && FlxG.stage.window != null)
+			FlxG.stage.window.frameRate = targetFps;
 	}
 
 	public static function applyVSync(enabled:Bool):Void

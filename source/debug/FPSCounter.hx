@@ -86,8 +86,8 @@ class FPSCounter extends TextField
 	{
 		if (ClientPrefs.data.fpsRework)
 		{
-			// Flixel keeps reseting this to 60 on focus gained
-			if (FlxG.stage.window.frameRate != ClientPrefs.data.framerate && FlxG.stage.window.frameRate != FlxG.game.focusLostFramerate)
+			// Flixel keeps reseting this to 60 on focus gained (or 120 on high-refresh Android displays)
+			if (FlxG.stage != null && FlxG.stage.window != null && FlxG.stage.window.frameRate != ClientPrefs.data.framerate && FlxG.stage.window.frameRate != FlxG.game.focusLostFramerate)
 				FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
 
 			var currentTime = openfl.Lib.getTimer();
@@ -102,17 +102,24 @@ class FPSCounter extends TextField
 				updateTime = currentTime + 500;
 			}
 
-			// Set Update and Draw framerate to the current FPS every 1.5 second to prevent "slowness" issue
-			if ((FlxG.updateFramerate >= currentFPS + 5 || FlxG.updateFramerate <= currentFPS - 5)
+			// Set Update and Draw framerate to the current FPS every 1.5 second to prevent "slowness" issue,
+			// clamped to the user's configured framerate cap.
+			final cappedFPS:Int = currentFPS > ClientPrefs.data.framerate ? ClientPrefs.data.framerate : currentFPS;
+			if ((FlxG.updateFramerate >= cappedFPS + 5 || FlxG.updateFramerate <= cappedFPS - 5)
 				&& haxe.Timer.stamp() - lastFramerateUpdateTime >= 1.5
-				&& currentFPS >= 30)
+				&& cappedFPS >= 30)
 			{
-				FlxG.updateFramerate = FlxG.drawFramerate = currentFPS;
+				FlxG.updateFramerate = FlxG.drawFramerate = cappedFPS;
+				if (FlxG.stage != null && FlxG.stage.window != null)
+					FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
 				lastFramerateUpdateTime = haxe.Timer.stamp();
 			}
 		}
 		else
 		{
+			if (FlxG.stage != null && FlxG.stage.window != null && FlxG.stage.window.frameRate != ClientPrefs.data.framerate && FlxG.stage.window.frameRate != FlxG.game.focusLostFramerate)
+				ClientPrefs.applyFramerate();
+
 			final now:Float = haxe.Timer.stamp() * 1000;
 			times.push(now);
 			while (times[0] < now - 1000)
