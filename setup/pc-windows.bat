@@ -19,6 +19,6 @@ haxelib git flxanimate https://github.com/Dot-Stuff/flxanimate 768740a56b26aa0c0
 haxelib git linc_luajit https://github.com/superpowers04/linc_luajit 1906c4a96f6bb6df66562b3f24c62f4c5bba14a7 --quiet
 haxelib git funkin.vis https://github.com/FunkinCrew/funkVis f99adae2e1aa18ef1b987ca97e49d1b3c6ee9b9f --quiet --skip-dependencies
 haxelib git grig.audio https://github.com/FunkinCrew/grig.audio 6409f3c6d1b4c52176813d3ede86c0d34e8af2c1 --quiet
-haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized d983f7c4632ecc4d93ab33b8f141bd06d4e5100f --quiet --skip-dependencies
+haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized 451511e0f0557f9a383179faf74859b48a184b5b --quiet --skip-dependencies
 echo Finished!
 pause

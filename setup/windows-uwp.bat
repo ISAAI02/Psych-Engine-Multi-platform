@@ -14,7 +14,7 @@ haxelib git flxanimate https://github.com/Dot-Stuff/flxanimate 768740a56b26aa0c0
 haxelib git linc_luajit https://github.com/kittycathy233/linc_luajit --quiet
 haxelib git funkin.vis https://github.com/FunkinCrew/funkVis 22b1ce089dd924f15cdc4632397ef3504d464e90 --quiet --skip-dependencies
 haxelib git grig.audio https://gitlab.com/haxe-grig/grig.audio.git cbf91e2180fd2e374924fe74844086aab7891666 --quiet
-haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized d983f7c4632ecc4d93ab33b8f141bd06d4e5100f --quiet --skip-dependencies
+haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized 451511e0f0557f9a383179faf74859b48a184b5b --quiet --skip-dependencies
 
 echo Applying UWP / Xbox Series toolchain patches...
 powershell -NoProfile -ExecutionPolicy Bypass -File "setup\patch-uwp-toolchain.ps1"
