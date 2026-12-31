@@ -243,8 +243,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           if ((Test-Path "C:\haxelib\lime") -and (Test-Path "C:\haxelib\hxcpp")) {
             Write-Host "Restored partial Haxelib cache; resetting tracked git files before re-applying toolchain patches..."
-            Write-Host "Installing optimized funkin-modchart (a0c2ee3)..."
-            & haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized a0c2ee3ec40c62599ebb7783f74c93fbb1186798 --quiet --skip-dependencies
+            Write-Host "Installing optimized funkin-modchart (e6f3909)..."
+            & haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized e6f39097ff2bd4676962b0fae5d05db69432ace6 --quiet --skip-dependencies
             foreach ($lib in @("lime", "hxcpp", "linc_luajit")) {
               $gitDir = "C:\haxelib\$lib\git"
               if (Test-Path (Join-Path $gitDir ".git")) {
