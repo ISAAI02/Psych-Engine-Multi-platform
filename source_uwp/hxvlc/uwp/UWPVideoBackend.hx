@@ -68,6 +68,8 @@ static IXAudio2MasteringVoice* g_masterVoice = nullptr;
 
 static int g_nextId = 1;
 static std::atomic<int> g_activeVideoCount{0};
+static const GUID kGuidNull = { 0, 0, 0, { 0, 0, 0, 0, 0, 0, 0, 0 } };
+
 static bool g_isXboxConsole = false;
 static double g_qpcFreqInvMs = 0.0;
 static uint8_t g_clipLut[1024]; // indexed by (val + 384), clamped [0..255]
@@ -1243,7 +1245,7 @@ static void RunSourceReaderWorker(
 		PROPVARIANT sv = {};
 		sv.vt = VT_I8;
 		sv.hVal.QuadPart = initialSeekMs * 10000LL;
-		reader->SetCurrentPosition(GUID_NULL, sv);
+		reader->SetCurrentPosition(kGuidNull, sv);
 		self->cachedPosMsAtomic.store(initialSeekMs, std::memory_order_relaxed);
 	}
 
@@ -1288,7 +1290,7 @@ static void RunSourceReaderWorker(
 		sv.vt = VT_I8;
 		sv.hVal.QuadPart = ms * 10000LL;
 		reader->Flush((DWORD)MF_SOURCE_READER_ALL_STREAMS);
-		reader->SetCurrentPosition(GUID_NULL, sv);
+		reader->SetCurrentPosition(kGuidNull, sv);
 		pendingVideo.Reset();
 		hasPendingVideo = false;
 		videoEof = false;
