@@ -735,6 +735,32 @@ class FunkinLua {
 		});
 
 		// others
+		#if winrt
+		Lua_helper.add_callback(lua, "vibrate", function(?duration:Null<Float>, ?period:Null<Float>, ?amplitude:Null<Float>) {
+			mobile.backend.HapticUtil.vibrateLegacy(duration, period, amplitude);
+		});
+		Lua_helper.add_callback(lua, "vibrateHaptics", function(?duration:Null<Float>, ?amplitude:Null<Float>, ?period:Null<Float>, ?sharpness:Null<Float>) {
+			var dur:Float = (duration != null) ? duration : 0.1;
+			var amp:Float = (amplitude != null) ? amplitude : 0.5;
+			var per:Float = (period != null) ? period : 0.0;
+			var shp:Float = (sharpness != null) ? sharpness : 0.5;
+			mobile.backend.HapticUtil.vibrate(per, dur, amp, shp, false);
+		});
+		Lua_helper.add_callback(lua, "setHapticsIntensity", function(?intensity:Null<Float>) {
+			if (intensity != null)
+				ClientPrefs.data.hapticsIntensity = flixel.math.FlxMath.bound(intensity, 0.0, 1.0);
+		});
+		Lua_helper.add_callback(lua, "getHapticsIntensity", function() {
+			return ClientPrefs.data.hapticsIntensity;
+		});
+		Lua_helper.add_callback(lua, "setGripVibrationIntensity", function(?intensity:Null<Float>) {
+			if (intensity != null)
+				ClientPrefs.data.gripVibrationIntensity = flixel.math.FlxMath.bound(intensity, 0.0, 1.0);
+		});
+		Lua_helper.add_callback(lua, "getGripVibrationIntensity", function() {
+			return ClientPrefs.data.gripVibrationIntensity;
+		});
+		#end
 		Lua_helper.add_callback(lua, "triggerEvent", function(name:String, ?value1:String = '', ?value2:String = '') {
 			game.triggerEvent(name, value1, value2, Conductor.songPosition);
 			//trace('Triggered event: ' + name + ', ' + value1 + ', ' + value2);

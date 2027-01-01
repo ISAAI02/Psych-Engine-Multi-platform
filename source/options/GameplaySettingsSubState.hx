@@ -53,7 +53,46 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 			BOOL);
 		addOption(option);
 
-		#if (FEATURE_HAPTICS || winrt)
+		#if winrt
+		var option:Option = new Option('Game Over Vibration',
+			"If checked, your controller / device will vibrate at game over.",
+			'gameOverVibration',
+			BOOL);
+		addOption(option);
+		option.onChange = onChangeVibration;
+
+		var option:Option = new Option('Haptics Mode',
+			'Select which controller / device vibration effects are enabled (All, Notes Only, or None).',
+			'hapticsMode',
+			STRING,
+			['All', 'Notes Only', 'None']);
+		option.onChange = () -> { if (ClientPrefs.data.hapticsMode != 'None') HapticUtil.vibrateNoteHitPreview(); };
+		addOption(option);
+
+		var option:Option = new Option('Trigger Haptics Intensity',
+			'Adjusts LT/RT trigger vibration strength (0.0 = off, 1.0 = max; default 0.75).',
+			'hapticsIntensity',
+			FLOAT);
+		option.scrollSpeed = 0.6;
+		option.minValue = 0.0;
+		option.maxValue = 1.0;
+		option.changeValue = 0.05;
+		option.decimals = 2;
+		option.onChange = () -> HapticUtil.vibrateNoteHitPreview();
+		addOption(option);
+
+		var option:Option = new Option('Back Motors Intensity',
+			'Adjusts the bottom/back grip motor vibration strength for vibrate() & Game Over (0.0 = off, 1.0 = max; default 1.00).',
+			'gripVibrationIntensity',
+			FLOAT);
+		option.scrollSpeed = 0.6;
+		option.minValue = 0.0;
+		option.maxValue = 1.0;
+		option.changeValue = 0.05;
+		option.decimals = 2;
+		option.onChange = () -> HapticUtil.vibrateGrip(0.0, 0.09, 1.0, 0.5, true, false);
+		addOption(option);
+		#elseif FEATURE_HAPTICS
 		var option:Option = new Option('Game Over Vibration',
 			"If checked, your device will vibrate at game over.",
 			'gameOverVibration',
@@ -168,11 +207,17 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 		if(ClientPrefs.data.gameOverVibration)
 		{
 			#if winrt
-			HapticUtil.vibrate(0.0, 0.35, 0.85, 0.7, false, true);
+			HapticUtil.vibrateGameOver(true);
 			#else
 			lime.ui.Haptic.vibrate(0, 500);
 			#end
 		}
+		#if winrt
+		else
+		{
+			HapticUtil.stop();
+		}
+		#end
 	}
 	#end
 }
