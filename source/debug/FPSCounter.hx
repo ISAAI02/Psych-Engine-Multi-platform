@@ -117,7 +117,7 @@ class FPSCounter extends TextField
 		autoSize = LEFT;
 		#else
 		defaultTextFormat = new TextFormat("_sans", 14, color);
-		width = FlxG.width;
+		autoSize = LEFT;
 		#end
 		multiline = true;
 		text = "FPS: ";
@@ -195,6 +195,13 @@ class FPSCounter extends TextField
 				FlxG.updateFramerate = FlxG.drawFramerate = currentFPS;
 				lastFramerateUpdateTime = haxe.Timer.stamp();
 			}
+
+			if (deltaTimeout < 50)
+			{
+				deltaTimeout += deltaTime;
+				return;
+			}
+			deltaTimeout = 0.0;
 		}
 		else
 		{
@@ -226,6 +233,16 @@ class FPSCounter extends TextField
 	}
 
 	#if cpp
+	@:noCompletion
+	private function getUwpOsName():String
+	{
+		#if (cpp && winrt)
+		return untyped __cpp__('::String(detectUwpOsName().c_str())');
+		#else
+		return "Windows UWP";
+		#end
+	}
+
 	#if (windows && !winrt)
 	@:functionCode('
 		SYSTEM_INFO osInfo;
@@ -260,16 +277,6 @@ class FPSCounter extends TextField
 		return ::String(osInfo.machine);
 	')
 	#end
-	@:noCompletion
-	private function getUwpOsName():String
-	{
-		#if (cpp && winrt)
-		return untyped __cpp__('::String(detectUwpOsName().c_str())');
-		#else
-		return "Windows UWP";
-		#end
-	}
-
 	@:noCompletion
 	private function getArch():String
 	{

@@ -209,6 +209,11 @@ class Main extends Sprite
 		LimeSystem.allowScreenTimeout = ClientPrefs.data.screensaver;
 		#end
 
+		#if (desktop && !winrt && lime >= "8.4.0")
+		if (Application.current != null)
+			Application.current.frameProfile = lime.app.FrameProfile.PRECISION;
+		#end
+
 		#if mobile
 		Application.current.window.vsync = ClientPrefs.data.vsync;
 		#elseif !winrt

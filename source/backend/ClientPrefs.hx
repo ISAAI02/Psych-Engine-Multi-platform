@@ -101,7 +101,7 @@ import states.TitleState;
 	public var language:String = 'en-US';
 }
 
-#if (cpp && windows && !winrt)
+#if (cpp && windows && !winrt && lime < "8.4.0")
 @:cppFileCode('
 #include <windows.h>
 typedef PROC (WINAPI *PFNWGLGETPROCADDRESSPROC)(LPCSTR);
@@ -319,6 +319,14 @@ class ClientPrefs {
 
 	public static function applyVSync(enabled:Bool):Void
 	{
+		#if (desktop && !winrt && lime >= "8.4.0")
+		try
+		{
+			if (lime.app.Application.current != null)
+				lime.app.Application.current.vsyncMode = enabled ? lime.app.VSyncMode.ON : lime.app.VSyncMode.OFF;
+		}
+		catch(_:Dynamic) {}
+		#else
 		try
 		{
 			if(FlxG.stage != null && FlxG.stage.window != null && FlxG.stage.window.context != null && FlxG.stage.window.context.attributes != null)
@@ -327,6 +335,7 @@ class ClientPrefs {
 		catch(_:Dynamic) {}
 		#if (cpp && windows && !winrt)
 		untyped __cpp__('_psych_setVSync({0})', enabled);
+		#end
 		#end
 	}
 
