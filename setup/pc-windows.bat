@@ -4,7 +4,7 @@ cd /d "%~dp0.."
 @echo on
 echo Installing PC dependencies (aligned with Android/Xbox where compatible)...
 haxelib install hxcpp 4.3.2 --quiet
-haxelib install lime 8.4.0 --quiet
+haxelib install lime 8.3.2 --quiet
 haxelib install openfl 9.5.3 --quiet
 haxelib install flixel 6.2.1 --quiet
 haxelib install flixel-addons 4.0.2 --quiet
@@ -13,7 +13,7 @@ haxelib install hscript-iris 1.1.3 --quiet
 haxelib install tjson 1.4.0 --quiet
 haxelib install hxdiscord_rpc 1.3.0 --quiet --skip-dependencies
 haxelib install hxvlc 2.3.5 --quiet --skip-dependencies
-haxelib set lime 8.4.0
+haxelib set lime 8.3.2
 haxelib set openfl 9.5.3
 haxelib set flixel 6.2.1
 haxelib set flixel-addons 4.0.2
