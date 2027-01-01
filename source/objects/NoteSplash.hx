@@ -45,6 +45,9 @@ class NoteSplash extends FlxSprite
 
 	public static var defaultNoteSplash(default, never):String = "noteSplashes/noteSplashes";
 	public static var configs:Map<String, NoteSplashConfig> = new Map();
+	#if winrt
+	private static var _scratchRgb:RGBPalette = null;
+	#end
 
 	public function new(?x:Float = 0, ?y:Float = 0, ?splash:String)
 	{
@@ -238,7 +241,17 @@ class NoteSplash extends FlxSprite
 			Note.initializeGlobalRGBShader(noteData % Note.colArray.length);
 			if (inEditor || (note == null || note.noteSplashData.useRGBShader) && (PlayState.SONG == null || !PlayState.SONG.disableNoteRGB))
 			{
+				#if winrt
+				if (_scratchRgb == null)
+					_scratchRgb = new RGBPalette();
+				tempShader = _scratchRgb;
+				tempShader.r = 0xFFFF0000;
+				tempShader.g = 0xFF00FF00;
+				tempShader.b = 0xFF0000FF;
+				tempShader.mult = 1.0;
+				#else
 				tempShader = new RGBPalette();
+				#end
 				// If Note RGB is enabled:
 				if ((note == null || !note.noteSplashData.useGlobalShader) || inEditor)
 				{

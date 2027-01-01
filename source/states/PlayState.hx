@@ -700,9 +700,21 @@ class PlayState extends MusicBeatState
 		stagesFunc(function(stage:BaseStage) stage.createPost());
 		callOnScripts('onCreatePost');
 		
+		#if winrt
+		for (i in 0...8)
+		{
+			var splash:NoteSplash = new NoteSplash();
+			grpNoteSplashes.add(splash);
+			if (i == 0)
+				splash.alpha = 0.000001; //cant make it invisible or it won't allow precaching
+			else
+				splash.kill();
+		}
+		#else
 		var splash:NoteSplash = new NoteSplash();
 		grpNoteSplashes.add(splash);
 		splash.alpha = 0.000001; //cant make it invisible or it won't allow precaching
+		#end
 
 		#if (mobile && !android)
 		addTouchPad('NONE', 'P');
@@ -3430,6 +3442,10 @@ class PlayState extends MusicBeatState
 	}
 
 	public function spawnNoteSplash(x:Float = 0, y:Float = 0, ?data:Int = 0, ?note:Note, ?strum:StrumNote) {
+		#if winrt
+		var targetSplashAlpha:Float = (note != null) ? note.noteSplashData.a : ClientPrefs.data.splashAlpha;
+		if (targetSplashAlpha <= 0) return;
+		#end
 		if (strum == null && data != null && playerStrums != null && playerStrums.length > 0)
 			strum = playerStrums.members[Std.int(Math.abs(data)) % playerStrums.length];
 		var splash:NoteSplash = grpNoteSplashes.recycle(NoteSplash);
