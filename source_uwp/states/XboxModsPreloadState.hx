@@ -8,6 +8,7 @@ import openfl.utils.Assets as OpenFlAssets;
 class XboxModsPreloadState extends MusicBeatState
 {
 	private var returnToModsMenu:Bool = false;
+	private var modsToActivate:Array<String> = null;
 	private var uiShown:Bool = false;
 	private var silentGrace:Float = 0.20;
 	private var finished:Bool = false;
@@ -22,10 +23,11 @@ class XboxModsPreloadState extends MusicBeatState
 	private var percentTxt:FlxText;
 	private var displayPercent:Float = 0;
 
-	public function new(returnToModsMenu:Bool = false)
+	public function new(returnToModsMenu:Bool = false, ?modsToActivate:Array<String> = null)
 	{
 		super();
 		this.returnToModsMenu = returnToModsMenu;
+		this.modsToActivate = modsToActivate;
 	}
 
 	override function create()
@@ -33,8 +35,15 @@ class XboxModsPreloadState extends MusicBeatState
 		FlxTransitionableState.skipNextTransIn = true;
 		super.create();
 
-		Paths.resetModRamCache();
-		StorageUtil.startInitialUSBModsLoad();
+		if (modsToActivate != null && modsToActivate.length > 0)
+		{
+			StorageUtil.startActivatedModsScan(modsToActivate);
+		}
+		else
+		{
+			Paths.resetModRamCache();
+			StorageUtil.startInitialUSBModsLoad();
+		}
 
 		if (returnToModsMenu)
 			showLoadingUI();
@@ -65,12 +74,13 @@ class XboxModsPreloadState extends MusicBeatState
 
 		final vcrFont:String = 'assets/fonts/vcr.ttf';
 
-		titleTxt = new FlxText(160, 240, FlxG.width - 320, 'PREPARANDO LISTA DE MODS Y CANCIONES (USB)', 26);
+		final isActivating:Bool = (modsToActivate != null && modsToActivate.length > 0);
+		titleTxt = new FlxText(160, 240, FlxG.width - 320, isActivating ? 'INDEXANDO MODS ACTIVADOS (USB)' : 'PREPARANDO LISTA DE MODS Y CANCIONES (USB)', 26);
 		titleTxt.setFormat(vcrFont, 26, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 		titleTxt.borderSize = 2;
 		add(titleTxt);
 
-		statusTxt = new FlxText(160, 305, FlxG.width - 320, 'Buscando carpeta xbox/mods en memoria USB...', 20);
+		statusTxt = new FlxText(160, 305, FlxG.width - 320, isActivating ? 'Escaneando carpetas de mods activados...' : 'Buscando carpeta xbox/mods en memoria USB...', 20);
 		statusTxt.setFormat(vcrFont, 20, 0xFFD6CCFF, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 		statusTxt.borderSize = 1.5;
 		add(statusTxt);
@@ -163,7 +173,12 @@ class XboxModsPreloadState extends MusicBeatState
 			FlxTransitionableState.skipNextTransIn = !uiShown;
 			FlxTransitionableState.skipNextTransOut = !uiShown;
 
-			if (returnToModsMenu)
+			if (modsToActivate != null && modsToActivate.length > 0)
+			{
+				backend.WeekData.prewarmWeekFilesAsync();
+				MusicBeatState.switchState(new MainMenuState());
+			}
+			else if (returnToModsMenu)
 				MusicBeatState.switchState(new ModsMenuState());
 			else
 				MusicBeatState.switchState(new TitleState());

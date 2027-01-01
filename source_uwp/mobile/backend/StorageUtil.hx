@@ -166,6 +166,7 @@ static HANDLE g_mtaDoneEvent = nullptr;
 static const std::function<void()>* g_mtaPendingTask = nullptr;
 static bool g_mtaWorkerStarted = false;
 static bool g_hasLooseRootMod = false;
+static std::unordered_set<std::wstring> g_deferredDisabledModsLower;
 static std::set<std::wstring> g_fullySyncedMods;
 static std::set<std::wstring> g_syncedSongs;
 static std::set<std::wstring> g_syncedSongAssets;
@@ -602,6 +603,7 @@ static void ResetUsbSessionTrackingLocked()
 	g_brokerMissingDirsLower.clear();
 	LeaveCriticalSection(&g_brokerCacheLock);
 	g_hasLooseRootMod = false;
+	g_deferredDisabledModsLower.clear();
 	g_fullySyncedMods.clear();
 	g_syncedSongs.clear();
 	g_syncedSongAssets.clear();
@@ -1060,9 +1062,47 @@ static void StreamStage1SubfolderWin32(
 	}
 }
 
+static bool IsModFolderDisabled(const std::unordered_set<std::wstring>& disabledLower, const std::wstring& leafName)
+{
+	if (disabledLower.empty() || leafName.empty()) return false;
+	return disabledLower.find(ToLowerWide(leafName)) != disabledLower.end();
+}
+
+static void StreamWin32SingleModStage1(
+	const std::wstring& modDirSrc,
+	const std::wstring& modDirDst,
+	const std::string& modLabel,
+	const AddWin32JobFn& enqueue)
+{
+	std::wstring sep(1, (wchar_t)92);
+	CreateDirAnyW(modDirDst.c_str());
+	RecordDiscoveredPath(true, modDirDst);
+
+	std::wstring modPat = modDirSrc + sep + (wchar_t)42;
+	WIN32_FIND_DATAW mfd = {};
+	HANDLE mh = OpenFindFirstAnyW(modPat.c_str(), &mfd, FIND_FIRST_EX_LARGE_FETCH);
+	if (mh != INVALID_HANDLE_VALUE) {
+		do {
+			if (IsDotEntry(mfd.cFileName)) continue;
+			if (mfd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) continue;
+			std::wstring mSrc = modDirSrc + sep + mfd.cFileName;
+			std::wstring mDst = modDirDst + sep + mfd.cFileName;
+			std::wstring mLower = ToLowerWide(mfd.cFileName);
+
+			if (mfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+				StreamStage1SubfolderWin32(mLower, mSrc, mDst, modLabel, enqueue);
+			} else if (IsStage1RootFile(mLower)) {
+				enqueue(mSrc, mDst, modLabel);
+			}
+		} while (FindNextFileW(mh, &mfd));
+		FindClose(mh);
+	}
+}
+
 static void StreamStage1AllModsWin32(
 	const std::wstring& srcModsRoot,
 	const std::wstring& dstModsRoot,
+	const std::unordered_set<std::wstring>& disabledLower,
 	bool& outHasLooseRoot,
 	const AddWin32JobFn& enqueue)
 {
@@ -1096,28 +1136,23 @@ static void StreamStage1AllModsWin32(
 		} else {
 			std::string modLabel = WideToUtf8(fd.cFileName);
 			SetCurrentModLabel(modLabel);
-			CreateDirAnyW(childDst.c_str());
-			RecordDiscoveredPath(true, childDst);
-
-			std::wstring modPat = childSrc + sep + (wchar_t)42;
-			WIN32_FIND_DATAW mfd = {};
-			HANDLE mh = OpenFindFirstAnyW(modPat.c_str(), &mfd, FIND_FIRST_EX_LARGE_FETCH);
-			if (mh != INVALID_HANDLE_VALUE) {
-				do {
-					if (IsDotEntry(mfd.cFileName)) continue;
-					if (mfd.dwFileAttributes & FILE_ATTRIBUTE_HIDDEN) continue;
-					std::wstring mSrc = childSrc + sep + mfd.cFileName;
-					std::wstring mDst = childDst + sep + mfd.cFileName;
-					std::wstring mLower = ToLowerWide(mfd.cFileName);
-
-					if (mfd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
-						StreamStage1SubfolderWin32(mLower, mSrc, mDst, modLabel, enqueue);
-					} else if (IsStage1RootFile(mLower)) {
-						enqueue(mSrc, mDst, modLabel);
+			if (IsModFolderDisabled(disabledLower, fd.cFileName)) {
+				CreateDirAnyW(childDst.c_str());
+				RecordDiscoveredPath(true, childDst);
+				const wchar_t* stubFiles[] = { L"pack.json", L"pack.png", L"pack-pixel.png" };
+				for (size_t si = 0; si < 3; ++si) {
+					std::wstring sSrc = childSrc + sep + stubFiles[si];
+					WIN32_FILE_ATTRIBUTE_DATA fad = {};
+					if (GetAttrsAnyW(sSrc.c_str(), &fad) && (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+						enqueue(sSrc, childDst + sep + stubFiles[si], modLabel);
 					}
-				} while (FindNextFileW(mh, &mfd));
-				FindClose(mh);
+				}
+				EnterCriticalSection(&g_usbLock);
+				g_deferredDisabledModsLower.insert(lower);
+				LeaveCriticalSection(&g_usbLock);
+				continue;
 			}
+			StreamWin32SingleModStage1(childSrc, childDst, modLabel, enqueue);
 		}
 	} while (FindNextFileW(h, &fd));
 	FindClose(h);
@@ -1254,9 +1289,47 @@ static void StreamStage1SubfolderBroker(
 	}
 }
 
+static void StreamBrokerSingleModStage1(
+	Windows::Storage::StorageFolder^ modSrc,
+	Windows::Storage::StorageFolder^ dstModsRoot,
+	const std::string& modLabel,
+	const AddBrokerJobFn& enqueue)
+{
+	if (modSrc == nullptr || dstModsRoot == nullptr) return;
+	auto modDst = WaitOp(dstModsRoot->CreateFolderAsync(modSrc->Name, Windows::Storage::CreationCollisionOption::OpenIfExists), 15000);
+	if (modDst == nullptr) return;
+	RecordBrokerFolder(modDst);
+
+	auto mFilesOp = modSrc->GetFilesAsync();
+	auto mDirsOp = modSrc->GetFoldersAsync();
+	auto mFiles = WaitOp(mFilesOp, 20000);
+	auto mDirs = WaitOp(mDirsOp, 20000);
+
+	if (mFiles != nullptr) {
+		unsigned int mfc = mFiles->Size;
+		for (unsigned int k = 0; k < mfc; ++k) {
+			auto mf = mFiles->GetAt(k);
+			if (mf == nullptr || mf->Name == nullptr) continue;
+			if (IsStage1RootFile(ToLowerWide(mf->Name->Data()))) {
+				enqueue(mf, modDst, modLabel);
+			}
+		}
+	}
+
+	if (mDirs != nullptr) {
+		unsigned int mdc = mDirs->Size;
+		for (unsigned int k = 0; k < mdc; ++k) {
+			auto md = mDirs->GetAt(k);
+			if (md == nullptr || md->Name == nullptr) continue;
+			StreamStage1SubfolderBroker(ToLowerWide(md->Name->Data()), md, modDst, modLabel, enqueue);
+		}
+	}
+}
+
 static void StreamStage1AllModsBroker(
 	Windows::Storage::StorageFolder^ srcModsRoot,
 	Windows::Storage::StorageFolder^ dstModsRoot,
+	const std::unordered_set<std::wstring>& disabledLower,
 	bool& outHasLooseRoot,
 	const AddBrokerJobFn& enqueue)
 {
@@ -1296,34 +1369,27 @@ static void StreamStage1AllModsBroker(
 				} else {
 					std::string modLabel = WideToUtf8(wname);
 					SetCurrentModLabel(modLabel);
-					auto modDst = WaitOp(dstModsRoot->CreateFolderAsync(d->Name, Windows::Storage::CreationCollisionOption::OpenIfExists), 15000);
-					if (modDst == nullptr) continue;
-					RecordBrokerFolder(modDst);
-
-					auto mFilesOp = d->GetFilesAsync();
-					auto mDirsOp = d->GetFoldersAsync();
-					auto mFiles = WaitOp(mFilesOp, 20000);
-					auto mDirs = WaitOp(mDirsOp, 20000);
-
-					if (mFiles != nullptr) {
-						unsigned int mfc = mFiles->Size;
-						for (unsigned int k = 0; k < mfc; ++k) {
-							auto mf = mFiles->GetAt(k);
-							if (mf == nullptr || mf->Name == nullptr) continue;
-							if (IsStage1RootFile(ToLowerWide(mf->Name->Data()))) {
-								enqueue(mf, modDst, modLabel);
+					if (IsModFolderDisabled(disabledLower, wname)) {
+						auto modDst = WaitOp(dstModsRoot->CreateFolderAsync(d->Name, Windows::Storage::CreationCollisionOption::OpenIfExists), 15000);
+						if (modDst != nullptr) {
+							RecordBrokerFolder(modDst);
+							const wchar_t* stubFiles[] = { L"pack.json", L"pack.png", L"pack-pixel.png" };
+							for (size_t si = 0; si < 3; ++si) {
+								try {
+									auto item = WaitOp(d->TryGetItemAsync(ref new Platform::String(stubFiles[si])), 8000);
+									if (item != nullptr && item->IsOfType(Windows::Storage::StorageItemTypes::File)) {
+										auto sf = safe_cast<Windows::Storage::StorageFile^>(item);
+										if (sf != nullptr) enqueue(sf, modDst, modLabel);
+									}
+								} catch (...) {}
 							}
 						}
+						EnterCriticalSection(&g_usbLock);
+						g_deferredDisabledModsLower.insert(lower);
+						LeaveCriticalSection(&g_usbLock);
+						continue;
 					}
-
-					if (mDirs != nullptr) {
-						unsigned int mdc = mDirs->Size;
-						for (unsigned int k = 0; k < mdc; ++k) {
-							auto md = mDirs->GetAt(k);
-							if (md == nullptr || md->Name == nullptr) continue;
-							StreamStage1SubfolderBroker(ToLowerWide(md->Name->Data()), md, modDst, modLabel, enqueue);
-						}
-					}
+					StreamBrokerSingleModStage1(d, dstModsRoot, modLabel, enqueue);
 				}
 			}
 		}
@@ -2369,7 +2435,24 @@ static void IndexModMetadataDirsLocal(const std::wstring& modDirWin32, std::vect
 	}
 }
 
-static void IndexDirectUsbModsFast(const std::wstring& usbModsWin32, bool& outHasLooseRoot)
+static void IndexDisabledModStubLocal(const std::wstring& modDirWin32, std::vector<LocalIndexItem>& batch)
+{
+	std::wstring sep(1, (wchar_t)92);
+	std::wstring normDir = NormalizeSlashWide(modDirWin32);
+	batch.push_back({ (char)68, normDir }); // D
+
+	const wchar_t* stubFiles[] = { L"pack.json", L"pack.png", L"pack-pixel.png" };
+	for (size_t i = 0; i < 3; ++i) {
+		std::wstring fullWin = modDirWin32 + sep + stubFiles[i];
+		WIN32_FILE_ATTRIBUTE_DATA fad = {};
+		if (GetAttrsAnyW(fullWin.c_str(), &fad) && (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+			batch.push_back({ (char)70, NormalizeSlashWide(fullWin) }); // F
+		}
+	}
+	batch.push_back({ (char)73, normDir }); // I = prevent lazy enumeration of disabled mod subfolders
+}
+
+static void IndexDirectUsbModsFast(const std::wstring& usbModsWin32, const std::unordered_set<std::wstring>& disabledLower, bool& outHasLooseRoot)
 {
 	outHasLooseRoot = false;
 	std::vector<LocalIndexItem> rootBatch;
@@ -2414,6 +2497,18 @@ static void IndexDirectUsbModsFast(const std::wstring& usbModsWin32, bool& outHa
 				std::wstring modLeaf = (pos == std::wstring::npos) ? modDir : modDir.substr(pos + 1);
 				SetCurrentModLabel(WideToUtf8(modLeaf));
 
+				if (IsModFolderDisabled(disabledLower, modLeaf)) {
+					std::vector<LocalIndexItem> stubBatch;
+					stubBatch.reserve(5);
+					IndexDisabledModStubLocal(modDir, stubBatch);
+					FlushLocalIndexBatch(stubBatch);
+					EnterCriticalSection(&g_usbLock);
+					g_deferredDisabledModsLower.insert(ToLowerWide(modLeaf));
+					LeaveCriticalSection(&g_usbLock);
+					InterlockedIncrement(&g_syncDoneFiles);
+					continue;
+				}
+
 				std::vector<LocalIndexItem> localBatch;
 				localBatch.reserve(96);
 				IndexModMetadataDirsLocal(modDir, localBatch);
@@ -2425,7 +2520,142 @@ static void IndexDirectUsbModsFast(const std::wstring& usbModsWin32, bool& outHa
 	for (auto& th : workers) th.join();
 }
 
-static void StartAsyncUsbSync()
+static bool IsModDeferred(const char* modNameUtf8)
+{
+	EnsureUsbInit();
+	if (!modNameUtf8 || !*modNameUtf8) return false;
+	std::wstring lower = ToLowerWide(Utf8ToWide(modNameUtf8));
+	EnterCriticalSection(&g_usbLock);
+	bool deferred = (g_deferredDisabledModsLower.find(lower) != g_deferredDisabledModsLower.end());
+	LeaveCriticalSection(&g_usbLock);
+	return deferred;
+}
+
+static void ExecuteActivatedModsScan(const std::vector<std::wstring>& reqMods)
+{
+	if (reqMods.empty()) return;
+
+	int mode = 0;
+	std::wstring srcWin32;
+	std::wstring dstWin32;
+	Windows::Storage::StorageFolder^ brokerSrc = nullptr;
+	Windows::Storage::StorageFolder^ brokerDst = nullptr;
+	std::vector<std::wstring> modsToScan;
+
+	EnterCriticalSection(&g_usbLock);
+	mode = g_usbMode;
+	srcWin32 = g_usbSrcModsWin32;
+	dstWin32 = g_dstModsWin32;
+	if (g_brokerRefs != nullptr) {
+		brokerSrc = g_brokerRefs->srcMods;
+		brokerDst = g_brokerRefs->dstMods;
+	}
+	for (const auto& m : reqMods) {
+		std::wstring ml = ToLowerWide(m);
+		if (g_deferredDisabledModsLower.find(ml) != g_deferredDisabledModsLower.end()) {
+			modsToScan.push_back(m);
+		}
+	}
+	LeaveCriticalSection(&g_usbLock);
+
+	if (modsToScan.empty() || mode == 0) return;
+
+	if (mode == 3 && !dstWin32.empty()) {
+		InterlockedExchange(&g_syncTotalFiles, (LONG)modsToScan.size());
+		for (size_t i = 0; i < modsToScan.size(); ++i) {
+			const std::wstring& mod = modsToScan[i];
+			SetCurrentModLabel(WideToUtf8(mod));
+			std::wstring modDir = FindChildDirWin32(dstWin32, mod);
+			if (!modDir.empty()) {
+				std::wstring normLower = ToLowerWide(NormalizeSlashWide(modDir));
+				EnterCriticalSection(&g_usbLock);
+				g_recordedIndexedDirsLower.erase(normLower);
+				LeaveCriticalSection(&g_usbLock);
+
+				std::vector<LocalIndexItem> localBatch;
+				localBatch.reserve(96);
+				IndexModMetadataDirsLocal(modDir, localBatch);
+				FlushLocalIndexBatch(localBatch);
+
+				EnterCriticalSection(&g_usbLock);
+				g_deferredDisabledModsLower.erase(ToLowerWide(mod));
+				size_t sepPos = modDir.find_last_of((wchar_t)92);
+				if (sepPos != std::wstring::npos && sepPos + 1 < modDir.size()) {
+					g_deferredDisabledModsLower.erase(ToLowerWide(modDir.substr(sepPos + 1)));
+				}
+				LeaveCriticalSection(&g_usbLock);
+			}
+			InterlockedIncrement(&g_syncDoneFiles);
+		}
+	} else if (mode == 1 && !srcWin32.empty() && !dstWin32.empty()) {
+		std::wstring sep(1, (wchar_t)92);
+		RunWin32StreamingPipeline([&](const AddWin32JobFn& enqueue) {
+			for (size_t i = 0; i < modsToScan.size(); ++i) {
+				const std::wstring& mod = modsToScan[i];
+				std::string modLabel = WideToUtf8(mod);
+				SetCurrentModLabel(modLabel);
+				std::wstring modSrc = FindChildDirWin32(srcWin32, mod);
+				if (modSrc.empty()) continue;
+				size_t pos = modSrc.find_last_of((wchar_t)92);
+				std::wstring leaf = (pos == std::wstring::npos) ? mod : modSrc.substr(pos + 1);
+				StreamWin32SingleModStage1(modSrc, dstWin32 + sep + leaf, modLabel, enqueue);
+			}
+		});
+		EnterCriticalSection(&g_usbLock);
+		for (const auto& mod : modsToScan) g_deferredDisabledModsLower.erase(ToLowerWide(mod));
+		LeaveCriticalSection(&g_usbLock);
+	} else if (mode == 2 && brokerSrc != nullptr && brokerDst != nullptr) {
+		RunBrokerStreamingPipeline([&](const AddBrokerJobFn& enqueue) {
+			for (size_t i = 0; i < modsToScan.size(); ++i) {
+				const std::wstring& mod = modsToScan[i];
+				std::string modLabel = WideToUtf8(mod);
+				SetCurrentModLabel(modLabel);
+				auto mSrc = FindChildFolderBroker(brokerSrc, mod);
+				if (mSrc == nullptr) continue;
+				StreamBrokerSingleModStage1(mSrc, brokerDst, modLabel, enqueue);
+			}
+		});
+		EnterCriticalSection(&g_usbLock);
+		for (const auto& mod : modsToScan) g_deferredDisabledModsLower.erase(ToLowerWide(mod));
+		LeaveCriticalSection(&g_usbLock);
+	}
+}
+
+static void ExecuteActivatedModsScanDirectSync(const char* modsJoinedUtf8)
+{
+	EnsureUsbInit();
+	int mode = 0;
+	EnterCriticalSection(&g_usbLock);
+	mode = g_usbMode;
+	LeaveCriticalSection(&g_usbLock);
+	if (mode != 3) return;
+	ExecuteActivatedModsScan(SplitLinesWide(modsJoinedUtf8));
+}
+
+static void StartAsyncActivatedModsScan(const char* modsJoinedUtf8)
+{
+	EnsureUsbInit();
+	while (InterlockedCompareExchange(&g_syncState, 0, 0) == 1) {
+		Sleep(5);
+	}
+	InterlockedExchange(&g_syncState, 1);
+	InterlockedExchange(&g_scanActive, 1);
+	InterlockedExchange(&g_syncTotalFiles, 0);
+	InterlockedExchange(&g_syncDoneFiles, 0);
+	SetCurrentModLabel("");
+
+	std::vector<std::wstring> modsVec = SplitLinesWide(modsJoinedUtf8);
+	std::thread([modsVec]() {
+		RoInitialize(RO_INIT_MULTITHREADED);
+		try {
+			ExecuteActivatedModsScan(modsVec);
+		} catch (...) {}
+		InterlockedExchange(&g_scanActive, 0);
+		InterlockedExchange(&g_syncState, 2);
+	}).detach();
+}
+
+static void StartAsyncUsbSync(const char* disabledModsJoinedUtf8)
 {
 	EnsureUsbInit();
 	if (InterlockedCompareExchange(&g_syncState, 1, 0) == 1) {
@@ -2438,7 +2668,12 @@ static void StartAsyncUsbSync()
 	InterlockedExchange(&g_syncDoneFiles, 0);
 	SetCurrentModLabel("");
 
-	std::thread([]() {
+	std::unordered_set<std::wstring> disabledSet;
+	for (const auto& m : SplitLinesWide(disabledModsJoinedUtf8)) {
+		if (!m.empty()) disabledSet.insert(ToLowerWide(m));
+	}
+
+	std::thread([disabledSet]() {
 		RoInitialize(RO_INIT_MULTITHREADED);
 
 		EnterCriticalSection(&g_usbLock);
@@ -2542,7 +2777,7 @@ static void StartAsyncUsbSync()
 				PublishActiveCacheDirs(directUsbXboxDir, directUsbModsDir);
 
 				bool hasLooseRoot = false;
-				IndexDirectUsbModsFast(directUsbModsDir, hasLooseRoot);
+				IndexDirectUsbModsFast(directUsbModsDir, disabledSet, hasLooseRoot);
 
 				EnterCriticalSection(&g_usbLock);
 				g_hasLooseRootMod = hasLooseRoot;
@@ -2566,7 +2801,7 @@ static void StartAsyncUsbSync()
 
 						bool hasLooseRoot = false;
 						RunBrokerStreamingPipeline([&](const AddBrokerJobFn& enqueue) {
-							StreamStage1AllModsBroker(fallbackBrokerModsFolder, dstMods, hasLooseRoot, enqueue);
+							StreamStage1AllModsBroker(fallbackBrokerModsFolder, dstMods, disabledSet, hasLooseRoot, enqueue);
 						});
 
 						EnterCriticalSection(&g_usbLock);
@@ -3016,11 +3251,80 @@ class StorageUtil
 	private static var _cachedXboxRoot:String = null;
 	private static var _usbSessionFinalized:Bool = false;
 
+	public static function readDisabledModsFromDisk():Array<String>
+	{
+		var out:Array<String> = [];
+		try
+		{
+			final p:String = getModsListPath();
+			if (FileSystem.exists(p))
+			{
+				final raw:String = File.getContent(p);
+				if (raw != null && raw.length > 0)
+				{
+					for (line in raw.replace('\r', '').split('\n'))
+					{
+						final t:String = line.trim();
+						if (t.length == 0) continue;
+						final parts:Array<String> = t.split('|');
+						if (parts.length >= 2 && parts[0].trim().length > 0 && parts[1].trim() == '0')
+							out.push(parts[0].trim());
+					}
+				}
+			}
+		}
+		catch (e:Dynamic) {}
+		return out;
+	}
+
 	public static function startInitialUSBModsLoad():Void
 	{
 		_cachedXboxRoot = null;
 		_usbSessionFinalized = false;
-		untyped __cpp__('psych_uwp_usb::StartAsyncUsbSync()');
+		final disabledJoined:String = readDisabledModsFromDisk().join('\n');
+		untyped __cpp__('psych_uwp_usb::StartAsyncUsbSync({0}.utf8_str())', disabledJoined);
+	}
+
+	public static function isModDeferred(folder:String):Bool
+	{
+		if (folder == null || folder.trim().length == 0)
+			return false;
+		return untyped __cpp__('psych_uwp_usb::IsModDeferred({0}.utf8_str())', folder.trim());
+	}
+
+	public static function getDeferredModsFromList(mods:Array<String>):Array<String>
+	{
+		var out:Array<String> = [];
+		if (mods == null)
+			return out;
+		for (m in mods)
+		{
+			if (m != null && m.trim().length > 0 && isModDeferred(m))
+				out.push(m.trim());
+		}
+		return out;
+	}
+
+	public static function scanActivatedModsDirectBlocking(mods:Array<String>):Void
+	{
+		if (mods == null || mods.length == 0 || !isDirectUsbMode())
+			return;
+		for (m in mods)
+			backend.Paths.unindexModFolder(m);
+		final joined:String = mods.join('\n');
+		untyped __cpp__('psych_uwp_usb::ExecuteActivatedModsScanDirectSync({0}.utf8_str())', joined);
+		backend.Paths.finalizeModRamCache();
+		backend.WeekData.clearCache();
+	}
+
+	public static function startActivatedModsScan(mods:Array<String>):Void
+	{
+		if (mods == null || mods.length == 0)
+			return;
+		for (m in mods)
+			backend.Paths.unindexModFolder(m);
+		final joined:String = mods.join('\n');
+		untyped __cpp__('psych_uwp_usb::StartAsyncActivatedModsScan({0}.utf8_str())', joined);
 	}
 
 	public static function markUSBModsFinalized():Void

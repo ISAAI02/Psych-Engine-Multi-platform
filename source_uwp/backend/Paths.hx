@@ -797,6 +797,21 @@ class Paths
 	}
 	#end
 
+	public static function unindexModFolder(modFolder:String):Void
+	{
+		#if (winrt && MODS_ALLOWED)
+		if (modFolder == null || modFolder.trim().length == 0)
+			return;
+		#if (sys && target.threaded) _cacheMutex.acquire(); #end
+		if (_modRootLower.length > 0)
+		{
+			var modLower:String = _modRootLower + '/' + modFolder.trim().replace('\\', '/').toLowerCase();
+			_indexedModDirsLower.remove(modLower);
+		}
+		#if (sys && target.threaded) _cacheMutex.release(); #end
+		#end
+	}
+
 	public static function resetModRamCache():Void
 	{
 		#if (sys && MODS_ALLOWED)

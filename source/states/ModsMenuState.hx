@@ -103,7 +103,7 @@ class ModsMenuState extends MusicBeatState
 		{
 			if(startMod == mod) curSelectedMod = i;
 
-			var modItem:ModItem = new ModItem(mod);
+			var modItem:ModItem = new ModItem(mod #if winrt , modsList.disabled.contains(mod) #end);
 			if(modsList.disabled.contains(mod))
 			{
 				modItem.icon.color = 0xFFFF6666;
@@ -302,6 +302,13 @@ class ModsMenuState extends MusicBeatState
 			{
 				modsList.disabled.remove(mod);
 				modsList.enabled.push(mod);
+				#if winrt
+				if (StorageUtil.isDirectUsbMode() && StorageUtil.isModDeferred(mod))
+				{
+					StorageUtil.scanActivatedModsDirectBlocking([mod]);
+					curMod.loadSettings();
+				}
+				#end
 			}
 			curMod.icon.color = modsList.disabled.contains(mod) ? 0xFFFF6666 : FlxColor.WHITE;
 			curMod.text.color = modsList.disabled.contains(mod) ? FlxColor.GRAY : FlxColor.WHITE;
@@ -440,7 +447,18 @@ class ModsMenuState extends MusicBeatState
 				}
 				FlxG.camera.fade(FlxColor.BLACK, 0.5, false, FlxG.resetGame, false);
 			}
-			else MusicBeatState.switchState(new MainMenuState());
+			else
+			{
+				#if winrt
+				var pendingActivated:Array<String> = StorageUtil.getDeferredModsFromList(modsList.enabled);
+				if (pendingActivated.length > 0)
+					MusicBeatState.switchState(new states.XboxModsPreloadState(false, pendingActivated));
+				else
+					MusicBeatState.switchState(new MainMenuState());
+				#else
+				MusicBeatState.switchState(new MainMenuState());
+				#end
+			}
 
 			persistentUpdate = false;
 			FlxG.autoPause = ClientPrefs.data.autoPause;
@@ -1125,28 +1143,21 @@ class ModItem extends FlxSpriteGroup
 	public var mustRestart:Bool = false;
 	public var settings:Array<Dynamic> = null;
 
-	public function new(folder:String)
+	private var _settingsLoaded:Bool = false;
+
+	public function new(folder:String, isDisabled:Bool = false)
 	{
 		super();
 
 		this.folder = folder;
 		pack = Mods.getPack(folder);
 
-		var path:String = Paths.mods('$folder/data/settings.json');
-		if(Paths.fastModOrDiskExists(path))
-		{
-			try
-			{
-				//trace('trying to load settings: $folder');
-				settings = tjson.TJSON.parse(Paths.getCachedText(path));
-			}
-			catch(e:Dynamic)
-			{
-				var errorTitle = 'Mod name: ' + Mods.currentModDirectory;
-				var errorMsg = 'An error occurred: $e';
-				CoolUtil.showPopUp(errorMsg, errorTitle);
-			}
-		}
+		#if winrt
+		if (!isDisabled)
+			loadSettings();
+		#else
+		loadSettings();
+		#end
 
 		selectBg = new FlxSprite().makeGraphic(1, 1, FlxColor.WHITE);
 		selectBg.alpha = 0.8;
@@ -1223,6 +1234,28 @@ class ModItem extends FlxSpriteGroup
 		}
 		selectBg.scale.set(width + 5, height + 5);
 		selectBg.updateHitbox();
+	}
+
+	public function loadSettings():Void
+	{
+		if (_settingsLoaded)
+			return;
+		_settingsLoaded = true;
+		var path:String = Paths.mods('$folder/data/settings.json');
+		if(Paths.fastModOrDiskExists(path))
+		{
+			try
+			{
+				//trace('trying to load settings: $folder');
+				settings = tjson.TJSON.parse(Paths.getCachedText(path));
+			}
+			catch(e:Dynamic)
+			{
+				var errorTitle = 'Mod name: ' + Mods.currentModDirectory;
+				var errorMsg = 'An error occurred: $e';
+				CoolUtil.showPopUp(errorMsg, errorTitle);
+			}
+		}
 	}
 }
 
