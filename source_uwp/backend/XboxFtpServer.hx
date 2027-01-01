@@ -385,8 +385,8 @@ static std::vector<UsbRootEntry> DiscoverAllUsbRoots(const std::string& preferre
 					std::wstring drvPath = NormalizeWin32NoTrail(drv->Path->Data());
 					std::string disp = (drv->DisplayName != nullptr) ? WideToUtf8(drv->DisplayName->Data()) : "";
 					if (drvPath.size() >= 2 && drvPath[1] == L\':\') {
-						std::wstring modsCand = drvPath.substr(0, 2) + L"\\\\xbox\\\\mods";
-						AddOrUpdateDrive(out, modsCand, disp);
+						std::wstring xboxCand = drvPath.substr(0, 2) + L"\\\\xbox";
+						AddOrUpdateDrive(out, xboxCand, disp);
 					}
 				}
 			}
@@ -398,10 +398,10 @@ static std::vector<UsbRootEntry> DiscoverAllUsbRoots(const std::string& preferre
 		AddOrUpdateDrive(out, Utf8ToWide(preferredModsUtf8), "");
 	}
 
-	// 3. Probe all drive letters D:..Z: for xbox\\mods (even if empty!)
+	// 3. Probe all drive letters D:..Z: for xbox root (contains mods/ and videosprite_perf.log)
 	const wchar_t driveOrder[] = L"DEFGHIJKMNOPQRSUVWYZ";
 	for (size_t i = 0; driveOrder[i] != 0; ++i) {
-		std::wstring cand = std::wstring(1, driveOrder[i]) + L":\\\\xbox\\\\mods";
+		std::wstring cand = std::wstring(1, driveOrder[i]) + L":\\\\xbox";
 		AddOrUpdateDrive(out, cand, "");
 	}
 
@@ -431,7 +431,7 @@ static bool ResolveModsRoots(const std::string& preferredModsUtf8, const std::st
 	}
 
 	if (found.empty()) {
-		SetLastErrorStr("No se encontro xbox/mods ni carpeta local");
+		SetLastErrorStr("No se encontro carpeta xbox ni carpeta local");
 		return false;
 	}
 
@@ -1393,9 +1393,9 @@ class XboxFtpServer
 
 	public static function start(port:Int = DEFAULT_PORT):Bool
 	{
-		final prefMods:String = StorageUtil.getExternalStorageDirectory() + 'mods';
-		final localFallback:String = StorageUtil.getStorageDirectory() + 'mods';
-		return untyped __cpp__('psych_uwp_ftp::StartServer({0}, {1}.utf8_str(), {2}.utf8_str())', port, prefMods, localFallback);
+		final prefRoot:String = StorageUtil.getExternalStorageDirectory();
+		final localFallback:String = StorageUtil.getStorageDirectory();
+		return untyped __cpp__('psych_uwp_ftp::StartServer({0}, {1}.utf8_str(), {2}.utf8_str())', port, prefRoot, localFallback);
 	}
 
 	public static function stop():Void
