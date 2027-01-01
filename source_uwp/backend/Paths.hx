@@ -193,6 +193,29 @@ class Paths
 		FlxG.bitmap.remove(graphic);
 	}
 
+	public static function clearForGameReset():Void
+	{
+		for (graphic in currentTrackedAssets)
+		{
+			if (graphic != null)
+				destroyGraphic(graphic);
+		}
+		currentTrackedAssets.clear();
+
+		for (key => asset in currentTrackedSounds)
+		{
+			if (asset != null)
+				Assets.cache.clear(key);
+		}
+		currentTrackedSounds.clear();
+
+		localTrackedAssets = [];
+		#if !html5
+		openfl.Assets.cache.clear("songs");
+		#end
+		clearDirCache();
+	}
+
 	static public var currentLevel:String;
 	static public function setCurrentLevel(name:String)
 		currentLevel = name.toLowerCase();
@@ -284,8 +307,13 @@ class Paths
 		var bitmap:BitmapData = null;
 		if (currentTrackedAssets.exists(key))
 		{
-			localTrackedAssets.push(key);
-			return currentTrackedAssets.get(key);
+			var existing:FlxGraphic = currentTrackedAssets.get(key);
+			if (existing != null && existing.bitmap != null)
+			{
+				localTrackedAssets.push(key);
+				return existing;
+			}
+			currentTrackedAssets.remove(key);
 		}
 		return cacheBitmap(key, parentFolder, bitmap, allowGPU);
 	}

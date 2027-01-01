@@ -213,6 +213,14 @@ class Main extends Sprite
 		{
 			HapticUtil.stop(false);
 		});
+		FlxG.signals.preGameReset.add(function()
+		{
+			HapticUtil.stop(false);
+			Paths.clearForGameReset();
+			#if (VIDEOS_ALLOWED && hxvlc && flixel)
+			hxvlc.flixel.FlxVideoSprite.clearSharedGraphic();
+			#end
+		});
 		if (Application.current != null && Application.current.window != null)
 		{
 			Application.current.window.onFocusOut.add(function()

@@ -14,11 +14,16 @@ class FlxVideoSprite extends FlxSprite
 	public var autoVolumeHandle:Bool = true;
 	@:noCompletion private static var _sharedEmptyGraphic:Null<FlxGraphic> = null;
 
+	public static function clearSharedGraphic():Void
+	{
+		_sharedEmptyGraphic = null;
+	}
+
 	public function new(?x:Float = 0, ?y:Float = 0):Void
 	{
 		super(x, y);
 
-		if (_sharedEmptyGraphic == null)
+		if (_sharedEmptyGraphic == null || _sharedEmptyGraphic.bitmap == null)
 		{
 			_sharedEmptyGraphic = FlxGraphic.fromBitmapData(new BitmapData(1, 1, true, 0x00000000), false, '__hxvlc_empty_transparent__', false);
 			if (_sharedEmptyGraphic != null)
