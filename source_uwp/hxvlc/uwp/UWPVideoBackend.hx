@@ -777,7 +777,7 @@ struct PlayerSlot {
 		bool isMapped = false;
 		ULONGLONG tMapStart = GetTickCount64();
 		int mapAttempts = 0;
-		for (int attempt = 0; attempt < 28; ++attempt) {
+		for (int attempt = 0; attempt < 36; ++attempt) {
 			mapAttempts = attempt + 1;
 			if (closing) break;
 			HRESULT mapHr = E_FAIL;
@@ -790,7 +790,8 @@ struct PlayerSlot {
 			}
 			LeaveCriticalSection(&g_d3dLock);
 			if (isMapped || mapHr != DXGI_ERROR_WAS_STILL_DRAWING) break;
-			if (attempt < 24) {
+			if (attempt < 32) {
+				YieldProcessor();
 				SwitchToThread();
 			} else {
 				Sleep(1);
@@ -1059,9 +1060,9 @@ struct PlayerSlot {
 							isPlayingNow = true;
 							ULONGLONG nowPoll = GetTickCount64();
 							pollGapReal = nowPoll - lastRealFrameTick;
-							if (pollGapReal >= 2000ULL &&
-								curPos > (lastRealFramePosMs + 1500LL) &&
-								(nowPoll - lastStallKickTick) >= 6000ULL) {
+							if (pollGapReal >= 750ULL &&
+								curPos > (lastRealFramePosMs + 500LL) &&
+								(nowPoll - lastStallKickTick) >= 2500ULL) {
 								needKick = true;
 								lastStallKickTick = nowPoll;
 							}
