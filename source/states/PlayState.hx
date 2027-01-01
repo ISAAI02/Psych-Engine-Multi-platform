@@ -4370,7 +4370,7 @@ class PlayState extends MusicBeatState
 					}
 					gameFroze = true;
 
-					Sys.sleep(0.25);
+					Sys.sleep(#if winrt 0.65 #else 0.25 #end);
 				}
 			}
 			catch (_:Dynamic) {}

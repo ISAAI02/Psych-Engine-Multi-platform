@@ -114,7 +114,9 @@ class TitleState extends MusicBeatState
 			#if android
 			BluetoothAudioUtil.init();
 			#end
+			#if !winrt
 			DeviceNotifyManager.init();
+			#end
 		}
 
 		if (FlxG.save.data.weekCompleted != null)
