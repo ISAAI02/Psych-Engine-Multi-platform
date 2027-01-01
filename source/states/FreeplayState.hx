@@ -36,6 +36,10 @@ class FreeplayState extends MusicBeatState
 	var scoreBG:FlxSprite;
 	var scoreText:FlxText;
 	var diffText:FlxText;
+	#if winrt
+	var modStorageBG:FlxSprite;
+	var modStorageTxt:FlxText;
+	#end
 	var lerpScore:Int = 0;
 	var lerpRating:Float = 0;
 	var intendedScore:Int = 0;
@@ -339,6 +343,16 @@ class FreeplayState extends MusicBeatState
 		add(diffText);
 
 		add(scoreText);
+
+		#if winrt
+		modStorageBG = new FlxSprite(scoreText.x - 6, 68).makeGraphic(1, 24, 0xFF000000);
+		modStorageBG.alpha = 0.55;
+		add(modStorageBG);
+
+		modStorageTxt = new FlxText(scoreText.x, 71, 0, "", 15);
+		modStorageTxt.setFormat(Paths.font("vcr.ttf"), 15, 0xFF9EE6FF, RIGHT);
+		add(modStorageTxt);
+		#end
 
 
 		missingTextBG = new FlxSprite().makeGraphic(FlxG.width, FlxG.height, FlxColor.BLACK);
@@ -837,6 +851,11 @@ class FreeplayState extends MusicBeatState
 		else
 			curDifficulty = 0;
 
+		#if winrt
+		if (modStorageTxt != null && songs.length > 0)
+			modStorageTxt.text = backend.XboxFtpServer.getStorageBadge(songs[curSelected].folder);
+		#end
+
 		changeDiff();
 		_updateSongLastDifficulty();
 	}
@@ -851,6 +870,15 @@ class FreeplayState extends MusicBeatState
 		scoreBG.x = FlxG.width - (scoreBG.scale.x / 2);
 		diffText.x = Std.int(scoreBG.x + (scoreBG.width / 2));
 		diffText.x -= diffText.width / 2;
+		#if winrt
+		if (modStorageTxt != null && modStorageBG != null)
+		{
+			var padW:Float = modStorageTxt.width + 12;
+			modStorageTxt.x = FlxG.width - modStorageTxt.width - 6;
+			modStorageBG.scale.x = padW;
+			modStorageBG.x = FlxG.width - (padW / 2);
+		}
+		#end
 	}
 
 	#if winrt

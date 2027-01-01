@@ -50,6 +50,143 @@ static std::atomic<int> g_activeVideoCount{0};
 static bool g_isXboxConsole = false;
 static uint8_t g_studioToFullLut[256];
 
+// Async VideoSprite frame-freeze logger -> <USB>:/xbox/videosprite_perf.log (fallback LocalFolder)
+static INIT_ONCE g_logOnce = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_logLock;
+static HANDLE g_logEvent = nullptr;
+static std::deque<std::string> g_logQueue;
+static std::atomic<bool> g_logWorkerStarted{false};
+static std::wstring g_logPathCache;
+static ULONGLONG g_logPathCheckTick = 0;
+static ULONGLONG g_logStartTick = 0;
+
+static std::wstring ResolveVideoLogPath()
+{
+	const ULONGLONG now = GetTickCount64();
+	if (!g_logPathCache.empty() && (now - g_logPathCheckTick) < 10000ULL) {
+		return g_logPathCache;
+	}
+	g_logPathCheckTick = now;
+
+	const wchar_t driveOrder[] = L"DEFGHIJKMNOPQRSUVWYZ";
+	for (size_t i = 0; driveOrder[i] != 0; ++i) {
+		std::wstring xboxDir = std::wstring(1, driveOrder[i]) + L":\\\\xbox";
+		WIN32_FILE_ATTRIBUTE_DATA fad = {};
+		if (GetFileAttributesExFromAppW(xboxDir.c_str(), GetFileExInfoStandard, &fad)
+			&& (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+			g_logPathCache = xboxDir + L"\\\\videosprite_perf.log";
+			return g_logPathCache;
+		}
+		if (GetFileAttributesExW(xboxDir.c_str(), GetFileExInfoStandard, &fad)
+			&& (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+			g_logPathCache = xboxDir + L"\\\\videosprite_perf.log";
+			return g_logPathCache;
+		}
+	}
+
+	try {
+		auto localFolder = Windows::Storage::ApplicationData::Current->LocalFolder;
+		if (localFolder != nullptr && localFolder->Path != nullptr) {
+			std::wstring lp = localFolder->Path->Data();
+			while (lp.size() > 3 && lp.back() == L\'\\\\\') lp.pop_back();
+			g_logPathCache = lp + L"\\\\videosprite_perf.log";
+			return g_logPathCache;
+		}
+	} catch (...) {}
+	return L"";
+}
+
+static void FlushVideoLogQueue()
+{
+	std::deque<std::string> batch;
+	EnterCriticalSection(&g_logLock);
+	if (!g_logQueue.empty()) {
+		batch.swap(g_logQueue);
+	}
+	LeaveCriticalSection(&g_logLock);
+	if (batch.empty()) return;
+
+	std::wstring path = ResolveVideoLogPath();
+	if (path.empty()) return;
+
+	CREATEFILE2_EXTENDED_PARAMETERS ext = {};
+	ext.dwSize = sizeof(ext);
+	ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+	ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
+	HANDLE h = CreateFile2FromAppW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS, &ext);
+	if (h == INVALID_HANDLE_VALUE) return;
+
+	LARGE_INTEGER zero = {};
+	SetFilePointerEx(h, zero, nullptr, FILE_END);
+	std::string combined;
+	combined.reserve(batch.size() * 96);
+	for (const auto& ln : batch) {
+		combined += ln;
+		combined += "\\r\\n";
+	}
+	DWORD written = 0;
+	WriteFile(h, combined.data(), (DWORD)combined.size(), &written, nullptr);
+	CloseHandle(h);
+}
+
+static BOOL CALLBACK InitLogCallback(PINIT_ONCE, PVOID, PVOID*)
+{
+	InitializeCriticalSection(&g_logLock);
+	g_logEvent = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
+	g_logStartTick = GetTickCount64();
+	return TRUE;
+}
+
+static void EnsureLogWorker()
+{
+	InitOnceExecuteOnce(&g_logOnce, InitLogCallback, nullptr, nullptr);
+	bool expected = false;
+	if (g_logWorkerStarted.compare_exchange_strong(expected, true)) {
+		std::thread([]() {
+			RoInitialize(RO_INIT_MULTITHREADED);
+			for (;;) {
+				if (g_logEvent != nullptr) {
+					WaitForSingleObjectEx(g_logEvent, 500, FALSE);
+				} else {
+					Sleep(500);
+				}
+				FlushVideoLogQueue();
+			}
+		}).detach();
+	}
+}
+
+static void VideoLogLine(int slotId, const char* msg, bool flushSoon = false)
+{
+	if (!msg) return;
+	EnsureLogWorker();
+	const ULONGLONG relMs = GetTickCount64() - g_logStartTick;
+	char prefix[48] = {};
+	snprintf(prefix, sizeof(prefix), "[+%llums] [id=%d] ", (unsigned long long)relMs, slotId);
+	std::string line = std::string(prefix) + msg;
+
+	EnterCriticalSection(&g_logLock);
+	if (g_logQueue.size() >= 2048) {
+		g_logQueue.pop_front();
+	}
+	g_logQueue.push_back(std::move(line));
+	LeaveCriticalSection(&g_logLock);
+
+	if (flushSoon && g_logEvent != nullptr) {
+		SetEvent(g_logEvent);
+	}
+}
+
+static std::string WideToUtf8Log(const std::wstring& ws)
+{
+	if (ws.empty()) return "";
+	int n = WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), nullptr, 0, nullptr, nullptr);
+	if (n <= 0) return "";
+	std::string out((size_t)n, (char)0);
+	WideCharToMultiByte(CP_UTF8, 0, ws.c_str(), (int)ws.size(), &out[0], n, nullptr, nullptr);
+	return out;
+}
+
 struct WarmPlayerItem {
 	Windows::Media::Playback::MediaPlayer^ player = nullptr;
 };
@@ -320,6 +457,21 @@ struct PlayerSlot {
 	double rate = 1.0;
 	double volume = 1.0;
 
+	// Diagnostic telemetry (never blocks render thread)
+	int logId = 0;
+	ULONGLONG loadStartTick = 0;
+	ULONGLONG openTick = 0;
+	std::atomic<bool> gotFirstFrame{false};
+	std::atomic<ULONGLONG> lastCallbackTick{0};
+	std::atomic<ULONGLONG> lastPullTick{0};
+	std::atomic<ULONGLONG> lastPullGapLogTick{0};
+	std::atomic<uint32_t> hbFrameCount{0};
+	std::atomic<uint32_t> hbPullCount{0};
+	std::atomic<uint32_t> hbCopyMiss{0};
+	std::atomic<uint32_t> hbMapMiss{0};
+	std::atomic<uint32_t> hbMaxGapMs{0};
+	std::atomic<ULONGLONG> hbStartTick{0};
+
 	PlayerSlot() {
 		InitializeCriticalSection(&cs);
 		InitializeCriticalSection(&bufLock);
@@ -515,13 +667,20 @@ struct PlayerSlot {
 		}
 
 		bool copyOk = false;
+		bool mfCopied = false;
+		ULONGLONG tCopyStart = GetTickCount64();
+		ULONGLONG tAfterMf = tCopyStart;
+		ULONGLONG tAfterFlush = tCopyStart;
+		ULONGLONG prevCb = lastCallbackTick.exchange(tCopyStart, std::memory_order_relaxed);
+		const int64_t posNow = cachedPosMsAtomic.load(std::memory_order_relaxed);
+
 		EnterCriticalSection(&gpuCopyLock);
 		if (!closing) {
-			bool mfCopied = false;
 			try {
 				mp->CopyFrameToVideoSurface(surf);
 				mfCopied = true;
 			} catch (...) {}
+			tAfterMf = GetTickCount64();
 			if (mfCopied) {
 				EnterCriticalSection(&g_d3dLock);
 				if (g_d3dContext) {
@@ -531,8 +690,41 @@ struct PlayerSlot {
 				}
 				LeaveCriticalSection(&g_d3dLock);
 			}
+			tAfterFlush = GetTickCount64();
 		}
 		LeaveCriticalSection(&gpuCopyLock);
+
+		const ULONGLONG mfMs = tAfterMf - tCopyStart;
+		const ULONGLONG flushMs = tAfterFlush - tAfterMf;
+		const ULONGLONG totalCopyMs = tAfterFlush - tCopyStart;
+		const ULONGLONG cbGap = (prevCb > 0 && tCopyStart > prevCb) ? (tCopyStart - prevCb) : 0;
+
+		if (!copyOk) {
+			hbCopyMiss.fetch_add(1, std::memory_order_relaxed);
+			char lbuf[160] = {};
+			snprintf(lbuf, sizeof(lbuf), "COPY_FAIL mfOk=%d mfMs=%llu flushMs=%llu pos=%lldms",
+				mfCopied ? 1 : 0, (unsigned long long)mfMs, (unsigned long long)flushMs, (long long)posNow);
+			VideoLogLine(logId, lbuf);
+		} else {
+			hbFrameCount.fetch_add(1, std::memory_order_relaxed);
+			if (cbGap > 0) {
+				uint32_t oldMax = hbMaxGapMs.load(std::memory_order_relaxed);
+				if ((uint32_t)cbGap > oldMax) hbMaxGapMs.store((uint32_t)cbGap, std::memory_order_relaxed);
+			}
+			if (!gotFirstFrame.exchange(true, std::memory_order_relaxed)) {
+				char lbuf[160] = {};
+				snprintf(lbuf, sizeof(lbuf), "FIRST_FRAME sinceOpen=%llums copyMs=%llu (mf=%llu flush=%llu) pos=%lldms",
+					(unsigned long long)(openTick > 0 ? tCopyStart - openTick : 0),
+					(unsigned long long)totalCopyMs, (unsigned long long)mfMs, (unsigned long long)flushMs, (long long)posNow);
+				VideoLogLine(logId, lbuf);
+			} else if (cbGap >= 45ULL || totalCopyMs >= 12ULL) {
+				char lbuf[192] = {};
+				snprintf(lbuf, sizeof(lbuf), "FRAME_GAP gap=%llums copyMs=%llu (mf=%llu flush=%llu) pos=%lldms",
+					(unsigned long long)cbGap, (unsigned long long)totalCopyMs,
+					(unsigned long long)mfMs, (unsigned long long)flushMs, (long long)posNow);
+				VideoLogLine(logId, lbuf);
+			}
+		}
 
 		if (copyOk) {
 			EnterCriticalSection(&cs);
@@ -583,7 +775,10 @@ struct PlayerSlot {
 		bool swapNow = wantSwapRB.load(std::memory_order_relaxed);
 		D3D11_MAPPED_SUBRESOURCE mapped = {};
 		bool isMapped = false;
+		ULONGLONG tMapStart = GetTickCount64();
+		int mapAttempts = 0;
 		for (int attempt = 0; attempt < 28; ++attempt) {
+			mapAttempts = attempt + 1;
 			if (closing) break;
 			HRESULT mapHr = E_FAIL;
 			EnterCriticalSection(&g_d3dLock);
@@ -601,6 +796,7 @@ struct PlayerSlot {
 				Sleep(1);
 			}
 		}
+		ULONGLONG tMapGot = GetTickCount64();
 
 		bool mappedOk = false;
 		if (isMapped) {
@@ -688,6 +884,25 @@ struct PlayerSlot {
 			mappedOk = false;
 		}
 		LeaveCriticalSection(&cs);
+
+		const ULONGLONG tMapEnd = GetTickCount64();
+		const ULONGLONG mapWaitMs = tMapGot - tMapStart;
+		const ULONGLONG swizzleMs = tMapEnd - tMapGot;
+		const ULONGLONG totalMapMs = tMapEnd - tMapStart;
+		if (!mappedOk) {
+			hbMapMiss.fetch_add(1, std::memory_order_relaxed);
+			char lbuf[160] = {};
+			snprintf(lbuf, sizeof(lbuf), "MAP_MISS attempts=%d waitMs=%llu totalMs=%llu pos=%lldms",
+				mapAttempts, (unsigned long long)mapWaitMs, (unsigned long long)totalMapMs,
+				(long long)cachedPosMsAtomic.load(std::memory_order_relaxed));
+			VideoLogLine(logId, lbuf);
+		} else if (mapAttempts > 4 || totalMapMs >= 12ULL) {
+			char lbuf[160] = {};
+			snprintf(lbuf, sizeof(lbuf), "MAP_SLOW attempts=%d waitMs=%llu swizzleMs=%llu totalMs=%llu %ux%u",
+				mapAttempts, (unsigned long long)mapWaitMs, (unsigned long long)swizzleMs,
+				(unsigned long long)totalMapMs, capW, capH);
+			VideoLogLine(logId, lbuf);
+		}
 
 		if (!mappedOk) return;
 
@@ -830,17 +1045,21 @@ struct PlayerSlot {
 				if (shouldPollFallback && mp != nullptr) {
 					bool isPlayingNow = false;
 					bool needKick = false;
+					int64_t pollPosMs = 0;
+					ULONGLONG pollGapReal = 0;
 					try {
 						auto sess = mp->PlaybackSession;
 						if (sess != nullptr && sess->PlaybackState == Windows::Media::Playback::MediaPlaybackState::Playing) {
 							int64_t curPos = sess->Position.Duration / 10000LL;
+							pollPosMs = curPos;
 							EnterCriticalSection(&self->cs);
 							self->cachedPosMs = curPos;
 							self->cachedPosMsAtomic.store(curPos, std::memory_order_relaxed);
 							LeaveCriticalSection(&self->cs);
 							isPlayingNow = true;
 							ULONGLONG nowPoll = GetTickCount64();
-							if ((nowPoll - lastRealFrameTick) >= 2000ULL &&
+							pollGapReal = nowPoll - lastRealFrameTick;
+							if (pollGapReal >= 2000ULL &&
 								curPos > (lastRealFramePosMs + 1500LL) &&
 								(nowPoll - lastStallKickTick) >= 6000ULL) {
 								needKick = true;
@@ -848,7 +1067,17 @@ struct PlayerSlot {
 							}
 						}
 					} catch (...) {}
+					{
+						char lbuf[160] = {};
+						snprintf(lbuf, sizeof(lbuf), "FALLBACK_POLL gapSinceReal=%llums playing=%d pos=%lldms",
+							(unsigned long long)pollGapReal, isPlayingNow ? 1 : 0, (long long)pollPosMs);
+						VideoLogLine(self->logId, lbuf);
+					}
 					if (needKick) {
+						char lbuf[160] = {};
+						snprintf(lbuf, sizeof(lbuf), "STALL_KICK gapSinceReal=%llums pos=%lldms lastPos=%lldms",
+							(unsigned long long)pollGapReal, (long long)pollPosMs, (long long)lastRealFramePosMs);
+						VideoLogLine(self->logId, lbuf, true);
 						try {
 							auto sess = mp->PlaybackSession;
 							if (sess != nullptr) {
@@ -867,6 +1096,25 @@ struct PlayerSlot {
 
 				if (needMap) {
 					self->MapLatestStageToCpu();
+				}
+
+				if (self->isPlayingAtomic.load(std::memory_order_relaxed)) {
+					ULONGLONG nowHb = GetTickCount64();
+					ULONGLONG startHb = self->hbStartTick.load(std::memory_order_relaxed);
+					if (startHb == 0) {
+						self->hbStartTick.store(nowHb, std::memory_order_relaxed);
+					} else if ((nowHb - startHb) >= 2000ULL) {
+						self->hbStartTick.store(nowHb, std::memory_order_relaxed);
+						uint32_t fc = self->hbFrameCount.exchange(0, std::memory_order_relaxed);
+						uint32_t pc = self->hbPullCount.exchange(0, std::memory_order_relaxed);
+						uint32_t cm = self->hbCopyMiss.exchange(0, std::memory_order_relaxed);
+						uint32_t mm = self->hbMapMiss.exchange(0, std::memory_order_relaxed);
+						uint32_t mg = self->hbMaxGapMs.exchange(0, std::memory_order_relaxed);
+						char lbuf[192] = {};
+						snprintf(lbuf, sizeof(lbuf), "HEARTBEAT frames=%u pulls=%u copyFail=%u mapMiss=%u maxGap=%ums pos=%lldms",
+							fc, pc, cm, mm, mg, (long long)self->cachedPosMsAtomic.load(std::memory_order_relaxed));
+						VideoLogLine(self->logId, lbuf);
+					}
 				}
 			}
 			std::vector<uint8_t>().swap(self->pumpBuf);
@@ -909,9 +1157,18 @@ struct PlayerSlot {
 						}
 						self->hasPendingSeek = false;
 						self->prewarmStartTick = GetTickCount64();
+						self->openTick = self->prewarmStartTick;
 						self->isOpened = true;
 						self->openedPending = true;
 						self->openedPendingAtomic.store(true, std::memory_order_release);
+						{
+							char lbuf[192] = {};
+							snprintf(lbuf, sizeof(lbuf), "OPENED clamp=%ux%u dur=%lldms openMs=%llu wantPlay=%d paused=%d",
+								w, h, (long long)self->durationMs,
+								(unsigned long long)(self->loadStartTick > 0 ? self->openTick - self->loadStartTick : 0),
+								self->wantPlay ? 1 : 0, self->paused ? 1 : 0);
+							VideoLogLine(self->logId, lbuf);
+						}
 						self->UpdateActiveCountLocked();
 						if (self->wantPlay && !self->paused) {
 							self->prewarmPending = false;
@@ -974,13 +1231,14 @@ struct PlayerSlot {
 					self->endedPending = true;
 					self->endedPendingAtomic.store(true, std::memory_order_release);
 					self->UpdateActiveCountLocked();
+					VideoLogLine(self->logId, "ENDED", true);
 				}
 				LeaveCriticalSection(&self->cs);
 			});
 
 		tokFailed = mp->MediaFailed += ref new Windows::Foundation::TypedEventHandler<
 			Windows::Media::Playback::MediaPlayer^, Windows::Media::Playback::MediaPlayerFailedEventArgs^>(
-			[weakSlot](Windows::Media::Playback::MediaPlayer^, Windows::Media::Playback::MediaPlayerFailedEventArgs^) {
+			[weakSlot](Windows::Media::Playback::MediaPlayer^, Windows::Media::Playback::MediaPlayerFailedEventArgs^ args) {
 				auto self = weakSlot.lock();
 				if (!self) return;
 				EnterCriticalSection(&self->cs);
@@ -989,6 +1247,17 @@ struct PlayerSlot {
 					self->failedPending = true;
 					self->failedPendingAtomic.store(true, std::memory_order_release);
 					self->UpdateActiveCountLocked();
+					std::string errMsg;
+					int errCode = 0;
+					try {
+						if (args != nullptr) {
+							errCode = (int)args->Error;
+							if (args->ErrorMessage != nullptr) errMsg = WideToUtf8Log(args->ErrorMessage->Data());
+						}
+					} catch (...) {}
+					char lbuf[256] = {};
+					snprintf(lbuf, sizeof(lbuf), "FAILED code=%d msg=%s", errCode, errMsg.c_str());
+					VideoLogLine(self->logId, lbuf, true);
 				}
 				LeaveCriticalSection(&self->cs);
 			});
@@ -1018,6 +1287,7 @@ static int CreateSlot()
 	// Zero COM/WinRT work on main thread: worker acquires pre-warmed MediaPlayer during LoadPath/LoadBytes
 	EnterCriticalSection(&g_mapLock);
 	int id = g_nextId++;
+	slot->logId = id;
 	g_players[id] = slot;
 	LeaveCriticalSection(&g_mapLock);
 	return id;
@@ -1035,6 +1305,7 @@ static void DestroySlot(int id)
 	}
 	LeaveCriticalSection(&g_mapLock);
 	if (!slot) return;
+	VideoLogLine(slot->logId, "DESTROY", true);
 
 	Windows::Media::Playback::MediaPlayer^ mp = nullptr;
 	Windows::Media::Core::MediaSource^ mediaSrc = nullptr;
@@ -1195,8 +1466,24 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
 	slot->stageMappedSeq = 0;
+	slot->loadStartTick = GetTickCount64();
+	slot->openTick = 0;
+	slot->gotFirstFrame.store(false, std::memory_order_relaxed);
+	slot->lastCallbackTick.store(0, std::memory_order_relaxed);
+	slot->lastPullTick.store(0, std::memory_order_relaxed);
+	slot->lastPullGapLogTick.store(0, std::memory_order_relaxed);
+	slot->hbStartTick.store(0, std::memory_order_relaxed);
+	slot->hbFrameCount.store(0, std::memory_order_relaxed);
+	slot->hbPullCount.store(0, std::memory_order_relaxed);
+	slot->hbCopyMiss.store(0, std::memory_order_relaxed);
+	slot->hbMapMiss.store(0, std::memory_order_relaxed);
+	slot->hbMaxGapMs.store(0, std::memory_order_relaxed);
 	slot->cmdQueue.clear();
 	LeaveCriticalSection(&slot->cs);
+	{
+		std::string lmsg = std::string("LOAD loop=") + (loop ? "1" : "0") + " path=" + (utf8Path ? utf8Path : "");
+		VideoLogLine(slot->logId, lmsg.c_str());
+	}
 
 	slot->hasNewFrameAtomic.store(false, std::memory_order_release);
 	EnterCriticalSection(&slot->bufLock);
@@ -1408,8 +1695,25 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
 	slot->stageMappedSeq = 0;
+	slot->loadStartTick = GetTickCount64();
+	slot->openTick = 0;
+	slot->gotFirstFrame.store(false, std::memory_order_relaxed);
+	slot->lastCallbackTick.store(0, std::memory_order_relaxed);
+	slot->lastPullTick.store(0, std::memory_order_relaxed);
+	slot->lastPullGapLogTick.store(0, std::memory_order_relaxed);
+	slot->hbStartTick.store(0, std::memory_order_relaxed);
+	slot->hbFrameCount.store(0, std::memory_order_relaxed);
+	slot->hbPullCount.store(0, std::memory_order_relaxed);
+	slot->hbCopyMiss.store(0, std::memory_order_relaxed);
+	slot->hbMapMiss.store(0, std::memory_order_relaxed);
+	slot->hbMaxGapMs.store(0, std::memory_order_relaxed);
 	slot->cmdQueue.clear();
 	LeaveCriticalSection(&slot->cs);
+	{
+		char lbuf[96] = {};
+		snprintf(lbuf, sizeof(lbuf), "LOAD_BYTES loop=%d len=%d", loop ? 1 : 0, len);
+		VideoLogLine(slot->logId, lbuf);
+	}
 
 	slot->hasNewFrameAtomic.store(false, std::memory_order_release);
 	EnterCriticalSection(&slot->bufLock);
@@ -1697,8 +2001,27 @@ class UWPVideoBackend
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot || outBytes == null()) return false;
 		slot->wantSwapRB.store(swapRB, std::memory_order_relaxed);
-		if (!slot->hasNewFrameAtomic.load(std::memory_order_acquire)) return false;
-		if (!TryEnterCriticalSection(&slot->bufLock)) return false;
+		if (!slot->hasNewFrameAtomic.load(std::memory_order_acquire)) {
+			if (slot->isPlayingAtomic.load(std::memory_order_relaxed)) {
+				ULONGLONG nowP = GetTickCount64();
+				ULONGLONG prevP = slot->lastPullTick.load(std::memory_order_relaxed);
+				ULONGLONG prevLog = slot->lastPullGapLogTick.load(std::memory_order_relaxed);
+				if (prevP > 0 && (nowP - prevP) >= 80ULL && (nowP - prevLog) >= 200ULL) {
+					slot->lastPullGapLogTick.store(nowP, std::memory_order_relaxed);
+					char lbuf[160] = {};
+					snprintf(lbuf, sizeof(lbuf), "PULL_GAP noNewFrameFor=%llums pos=%lldms",
+						(unsigned long long)(nowP - prevP), (long long)slot->cachedPosMsAtomic.load(std::memory_order_relaxed));
+					hxvlc_uwp_native::VideoLogLine(slot->logId, lbuf);
+				}
+			}
+			return false;
+		}
+		if (!TryEnterCriticalSection(&slot->bufLock)) {
+			if (slot->isPlayingAtomic.load(std::memory_order_relaxed)) {
+				hxvlc_uwp_native::VideoLogLine(slot->logId, "PULL_CONTEND bufLock busy");
+			}
+			return false;
+		}
 		bool copied = false;
 		const int idx = slot->frontBuf;
 		if (!slot->closing && slot->hasNewFrame && !slot->pixelBuf[idx].empty()) {
@@ -1732,6 +2055,8 @@ class UWPVideoBackend
 				}
 				slot->hasNewFrame = false;
 				slot->hasNewFrameAtomic.store(false, std::memory_order_release);
+				slot->lastPullTick.store(GetTickCount64(), std::memory_order_relaxed);
+				slot->hbPullCount.fetch_add(1, std::memory_order_relaxed);
 				copied = true;
 			}
 		}
