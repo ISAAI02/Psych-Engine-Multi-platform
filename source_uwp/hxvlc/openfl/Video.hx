@@ -1064,6 +1064,15 @@ class Video extends Bitmap
 	private var currentMrl:Null<String> = null;
 
 	@:noCompletion
+	private var isPrecached:Bool = false;
+
+	@:noCompletion
+	private var precachedLoop:Bool = false;
+
+	@:noCompletion
+	private var resolvedUwpPath:Null<String> = null;
+
+	@:noCompletion
 	private var inBackground:Bool = false;
 
 	@:noCompletion
@@ -1279,12 +1288,14 @@ class Video extends Bitmap
 			return false;
 
 		final loop:Bool = parseLoopOption(options);
-		lastReportedTimeMs = -1;
-		hasVideoFrame = false;
 
 		if ((location is Bytes))
 		{
 			final b:Bytes = cast location;
+			isPrecached = false;
+			resolvedUwpPath = null;
+			lastReportedTimeMs = -1;
+			hasVideoFrame = false;
 			currentMrl = 'memory://bytes';
 			return UWPVideoBackend.loadFromBytes(uwpId, b.getData(), loop);
 		}
@@ -1295,20 +1306,54 @@ class Video extends Bitmap
 			if (locStr.length == 0)
 				return false;
 
+			// Reuse already-opened precached IMFSourceReader instead of tearing down & reopening on song start
+			if (isPrecached && resolvedUwpPath != null && (resolvedUwpPath == locStr || currentMrl == locStr) && precachedLoop == loop)
+			{
+				isPrecached = false;
+				lastReportedTimeMs = -1;
+				if (UWPVideoBackend.getTimeMs(uwpId) > 50)
+					UWPVideoBackend.setTimeMs(uwpId, 0);
+				return true;
+			}
+
+			isPrecached = false;
+			resolvedUwpPath = null;
+			lastReportedTimeMs = -1;
+			hasVideoFrame = false;
 			currentMrl = locStr;
 
 			if (locStr.contains('://'))
-				return UWPVideoBackend.loadFromPath(uwpId, locStr, loop);
+			{
+				if (UWPVideoBackend.loadFromPath(uwpId, locStr, loop))
+				{
+					resolvedUwpPath = locStr;
+					precachedLoop = loop;
+					return true;
+				}
+				return false;
+			}
 
 			if (backend.Paths.fastModOrDiskExists(locStr))
-				return UWPVideoBackend.loadFromPath(uwpId, locStr, loop);
+			{
+				if (UWPVideoBackend.loadFromPath(uwpId, locStr, loop))
+				{
+					resolvedUwpPath = locStr;
+					precachedLoop = loop;
+					return true;
+				}
+				return false;
+			}
 
 			if (Assets.exists(locStr))
 			{
 				final assetPath:Null<String> = Assets.getPath(locStr);
-				if (assetPath != null && assetPath.length > 0)
-					return UWPVideoBackend.loadFromPath(uwpId, assetPath, loop);
-				return UWPVideoBackend.loadFromPath(uwpId, locStr, loop);
+				final finalPath:String = (assetPath != null && assetPath.length > 0) ? assetPath : locStr;
+				if (UWPVideoBackend.loadFromPath(uwpId, finalPath, loop))
+				{
+					resolvedUwpPath = finalPath;
+					precachedLoop = loop;
+					return true;
+				}
 			}
 
 			return false;
@@ -1322,6 +1367,7 @@ class Video extends Bitmap
 		if (load(location, options))
 		{
 			UWPVideoBackend.pause(uwpId);
+			isPrecached = true;
 			return true;
 		}
 		return false;
@@ -1364,6 +1410,7 @@ class Video extends Bitmap
 		if (disposed || uwpId <= 0)
 			return false;
 
+		isPrecached = false;
 		final ok:Bool = UWPVideoBackend.play(uwpId);
 		if (ok)
 			onPlaying.dispatch();
@@ -1394,6 +1441,7 @@ class Video extends Bitmap
 		if (disposed || uwpId <= 0)
 			return;
 
+		isPrecached = false;
 		UWPVideoBackend.resume(uwpId);
 		if (UWPVideoBackend.isPlaying(uwpId))
 			onPlaying.dispatch();
@@ -1428,6 +1476,8 @@ class Video extends Bitmap
 			return;
 
 		disposed = true;
+		isPrecached = false;
+		resolvedUwpPath = null;
 		hasVideoFrame = false;
 		activeUwpVideos.remove(this);
 
@@ -1547,6 +1597,8 @@ class Video extends Bitmap
 
 		if (UWPVideoBackend.pollFailed(uwpId))
 		{
+			isPrecached = false;
+			resolvedUwpPath = null;
 			hasVideoFrame = false;
 			onEncounteredError.dispatch('UWP MediaPlayer failed to decode video: ${currentMrl ?? "unknown"}');
 			return;
