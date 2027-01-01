@@ -308,6 +308,8 @@ class PlayState extends MusicBeatState
 		#if (FEATURE_HAPTICS || winrt)
 		HapticUtil.resetNoteHits();
 		#end
+		#if (winrt && MODS_ALLOWED) Paths.preindexActiveModVideos(); #end
+		#if (winrt && VIDEOS_ALLOWED && hxvlc) hxvlc.openfl.Video.prewarmUwpResources(); #end
 		#if android
 		BluetoothAudioUtil.refreshState();
 		#end
@@ -700,10 +702,17 @@ class PlayState extends MusicBeatState
 		#end
 
 		super.create();
+		#if winrt
+		Paths.clearUnusedMemory(false);
+		cacheCountdown();
+		cachePopUpScore();
+		Paths.prewarmTrackedTexturesOnGPU();
+		#else
 		Paths.clearUnusedMemory();
 
 		cacheCountdown();
 		cachePopUpScore();
+		#end
 
 		if(eventNotes.length < 1) checkEventNote();
 	}
@@ -820,7 +829,7 @@ class PlayState extends MusicBeatState
 		var luaFile:String = 'characters/$name.lua';
 		#if MODS_ALLOWED
 		var replacePath:String = Paths.modFolders(luaFile);
-		if(FileSystem.exists(replacePath))
+		if(Paths.fastModOrDiskExists(replacePath))
 		{
 			luaFile = replacePath;
 			doPush = true;
@@ -828,7 +837,7 @@ class PlayState extends MusicBeatState
 		else
 		{
 			luaFile = Paths.getSharedPath(luaFile);
-			if(FileSystem.exists(luaFile))
+			if(Paths.fastModOrDiskExists(luaFile) #if winrt || OpenFlAssets.exists(luaFile) #end)
 				doPush = true;
 		}
 		#else
@@ -856,7 +865,7 @@ class PlayState extends MusicBeatState
 		var scriptFile:String = 'characters/' + name + '.hx';
 		#if MODS_ALLOWED
 		var replacePath:String = Paths.modFolders(scriptFile);
-		if(FileSystem.exists(replacePath))
+		if(Paths.fastModOrDiskExists(replacePath))
 		{
 			scriptFile = replacePath;
 			doPush = true;
@@ -865,7 +874,7 @@ class PlayState extends MusicBeatState
 		#end
 		{
 			scriptFile = Paths.getSharedPath(scriptFile);
-			if(FileSystem.exists(scriptFile))
+			if(Paths.fastModOrDiskExists(scriptFile) #if winrt || OpenFlAssets.exists(scriptFile) #end)
 				doPush = true;
 		}
 
@@ -903,7 +912,7 @@ class PlayState extends MusicBeatState
 		var fileName:String = Paths.video(name);
 
 		#if sys
-		if (FileSystem.exists(fileName) || OpenFlAssets.exists(fileName))
+		if (Paths.fastModOrDiskExists(fileName) || OpenFlAssets.exists(fileName))
 		#else
 		if (OpenFlAssets.exists(fileName))
 		#end
@@ -3474,6 +3483,9 @@ class PlayState extends MusicBeatState
 			videoCutscene = null;
 		}
 		#end
+		#if (winrt && VIDEOS_ALLOWED && hxvlc)
+		hxvlc.openfl.Video.cleanupOrphanedVideos(nextReloadAll);
+		#end
 
 		FlxG.stage.removeEventListener(KeyboardEvent.KEY_DOWN, onKeyPress);
 		FlxG.stage.removeEventListener(KeyboardEvent.KEY_UP, onKeyRelease);
@@ -3588,10 +3600,20 @@ class PlayState extends MusicBeatState
 	{
 		#if MODS_ALLOWED
 		var luaToLoad:String = Paths.modFolders(luaFile);
-		if(!FileSystem.exists(luaToLoad))
+		if(!Paths.fastModOrDiskExists(luaToLoad))
+		{
 			luaToLoad = Paths.getSharedPath(luaFile);
+			if(Paths.fastModOrDiskExists(luaToLoad) #if winrt || OpenFlAssets.exists(luaToLoad) #end)
+			{
+				for (script in luaArray)
+					if(script.scriptName == luaToLoad) return false;
 
-		if(FileSystem.exists(luaToLoad))
+				new FunkinLua(luaToLoad);
+				return true;
+			}
+			return false;
+		}
+		else
 		#elseif sys
 		var luaToLoad:String = Paths.getSharedPath(luaFile);
 		if(OpenFlAssets.exists(luaToLoad))
@@ -3612,13 +3634,13 @@ class PlayState extends MusicBeatState
 	{
 		#if MODS_ALLOWED
 		var scriptToLoad:String = Paths.modFolders(scriptFile);
-		if(!FileSystem.exists(scriptToLoad))
+		if(!Paths.fastModOrDiskExists(scriptToLoad))
 			scriptToLoad = Paths.getSharedPath(scriptFile);
 		#else
 		var scriptToLoad:String = Paths.getSharedPath(scriptFile);
 		#end
 
-		if(FileSystem.exists(scriptToLoad))
+		if(Paths.fastModOrDiskExists(scriptToLoad) #if winrt || OpenFlAssets.exists(scriptToLoad) #end)
 		{
 			if (Iris.instances.exists(scriptToLoad)) return false;
 
@@ -3910,16 +3932,16 @@ class PlayState extends MusicBeatState
 			var frag:String = folder + name + '.frag';
 			var vert:String = folder + name + '.vert';
 			var found:Bool = false;
-			if(FileSystem.exists(frag))
+			if(Paths.fastModOrDiskExists(frag) #if winrt || OpenFlAssets.exists(frag) #end)
 			{
-				frag = File.getContent(frag);
+				frag = #if winrt (Paths.fastModOrDiskExists(frag) ? Paths.getCachedText(frag) : OpenFlAssets.getText(frag)) #else Paths.getCachedText(frag) #end;
 				found = true;
 			}
 			else frag = null;
 
-			if(FileSystem.exists(vert))
+			if(Paths.fastModOrDiskExists(vert) #if winrt || OpenFlAssets.exists(vert) #end)
 			{
-				vert = File.getContent(vert);
+				vert = #if winrt (Paths.fastModOrDiskExists(vert) ? Paths.getCachedText(vert) : OpenFlAssets.getText(vert)) #else Paths.getCachedText(vert) #end;
 				found = true;
 			}
 			else vert = null;
@@ -4303,7 +4325,17 @@ class PlayState extends MusicBeatState
 		if (requiresSyncing)
 		{
 			requiresSyncing = false;
+			#if (winrt && VIDEOS_ALLOWED && hxvlc)
+			if (lastCorrectSongPos >= 0)
+			{
+				var rewindDeltaMs:Int = Std.int(Conductor.songPosition - lastCorrectSongPos);
+				setSongTime(lastCorrectSongPos);
+				if (rewindDeltaMs > 30)
+					hxvlc.uwp.UWPVideoBackend.nudgeAllPlayingVideos(-rewindDeltaMs);
+			}
+			#else
 			setSongTime(lastCorrectSongPos);
+			#end
 		}
 
 		gameFroze = false;

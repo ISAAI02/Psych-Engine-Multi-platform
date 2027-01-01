@@ -76,8 +76,11 @@ class ControlsSubState extends MusicBeatSubstate
 		options.push([true]);
 		options.push([true, defaultKey]);
 
+		#if winrt
+		onKeyboardMode = false;
+		#end
 		bg = new FlxSprite().loadGraphic(Paths.image('menuDesat'));
-		bg.color = keyboardColor;
+		bg.color = #if winrt (onKeyboardMode ? keyboardColor : gamepadColor) #else keyboardColor #end;
 		bg.antialiasing = ClientPrefs.data.antialiasing;
 		bg.screenCenter();
 		add(bg);
@@ -106,9 +109,12 @@ class ControlsSubState extends MusicBeatSubstate
 		controllerSpr.antialiasing = ClientPrefs.data.antialiasing;
 		controllerSpr.animation.add('keyboard', [0], 1, false);
 		controllerSpr.animation.add('gamepad', [1], 1, false);
+		#if winrt
+		controllerSpr.animation.play(onKeyboardMode ? 'keyboard' : 'gamepad', true);
+		#end
 		add(controllerSpr);
 
-		var text:Alphabet = new Alphabet(60, 90, 'CTRL', false);
+		var text:Alphabet = new Alphabet(60, 90, #if winrt (onKeyboardMode ? 'CTRL' : 'XBOX') #else 'CTRL' #end, false);
 		text.alignment = CENTERED;
 		text.setScale(0.4);
 		add(text);
@@ -269,6 +275,9 @@ class ControlsSubState extends MusicBeatSubstate
 	}
 
 	var binding:Bool = false;
+	#if winrt
+	var waitReleaseBeforeBind:Bool = false;
+	#end
 	var holdingEsc:Float = 0;
 	var bindingBlack:FlxSprite;
 	var bindingText:Alphabet;
@@ -286,21 +295,25 @@ class ControlsSubState extends MusicBeatSubstate
 
 		if(!binding)
 		{
-			if(#if mobile touchPad.buttonB.justPressed || #end FlxG.keys.justPressed.ESCAPE || FlxG.gamepads.anyJustPressed(B))
+			if(#if mobile touchPad.buttonB.justPressed || #end FlxG.keys.justPressed.ESCAPE || FlxG.gamepads.anyJustPressed(B) #if winrt || controls.BACK #end)
 			{
 				controls.isInSubstate = false;
 				close();
 				return;
 			}
+			#if winrt
+			if(FlxG.keys.justPressed.CONTROL) swapMode();
+			#else
 			if(FlxG.keys.justPressed.CONTROL || FlxG.gamepads.anyJustPressed(LEFT_SHOULDER) || FlxG.gamepads.anyJustPressed(RIGHT_SHOULDER)) swapMode();
+			#end
 
 			if(FlxG.keys.justPressed.LEFT || FlxG.keys.justPressed.RIGHT || FlxG.gamepads.anyJustPressed(DPAD_LEFT) || FlxG.gamepads.anyJustPressed(DPAD_RIGHT) ||
-				FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_LEFT) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_RIGHT)) updateAlt(true);
+				FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_LEFT) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_RIGHT) #if winrt || controls.UI_LEFT_P || controls.UI_RIGHT_P #end) updateAlt(true);
 
-			if(FlxG.keys.justPressed.UP || FlxG.gamepads.anyJustPressed(DPAD_UP) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_UP)) updateText(-1);
-			else if(FlxG.keys.justPressed.DOWN || FlxG.gamepads.anyJustPressed(DPAD_DOWN) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_DOWN)) updateText(1);
+			if(FlxG.keys.justPressed.UP || FlxG.gamepads.anyJustPressed(DPAD_UP) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_UP) #if winrt || controls.UI_UP_P #end) updateText(-1);
+			else if(FlxG.keys.justPressed.DOWN || FlxG.gamepads.anyJustPressed(DPAD_DOWN) || FlxG.gamepads.anyJustPressed(LEFT_STICK_DIGITAL_DOWN) #if winrt || controls.UI_DOWN_P #end) updateText(1);
 
-			if(FlxG.keys.justPressed.ENTER || FlxG.gamepads.anyJustPressed(START) || FlxG.gamepads.anyJustPressed(A))
+			if(FlxG.keys.justPressed.ENTER || FlxG.gamepads.anyJustPressed(START) || FlxG.gamepads.anyJustPressed(A) #if winrt || controls.ACCEPT #end)
 			{
 				if(options[curOptions[curSelected]][1] != defaultKey)
 				{
@@ -315,14 +328,17 @@ class ControlsSubState extends MusicBeatSubstate
 					bindingText.alignment = CENTERED;
 					add(bindingText);
 
-					final escape:String = (controls.mobileC) ? "B" : "ESC";
-					final backspace:String = (controls.mobileC) ? "C" : "Backspace";
+					final escape:String = #if winrt (!onKeyboardMode ? "B" : "ESC") #else ((controls.mobileC) ? "B" : "ESC") #end;
+					final backspace:String = #if winrt (!onKeyboardMode ? "BACK" : "Backspace") #else ((controls.mobileC) ? "C" : "Backspace") #end;
 					
 					bindingText2 = new Alphabet(FlxG.width / 2, 340, Language.getPhrase('controls_rebinding2', 'Hold {1} to Cancel\nHold {2} to Delete', [escape, backspace]), true);
 					bindingText2.alignment = CENTERED;
 					add(bindingText2);
 
 					binding = true;
+					#if winrt
+					waitReleaseBeforeBind = true;
+					#end
 					holdingEsc = 0;
 					ClientPrefs.toggleVolumeKeys(false);
 					FlxG.sound.play(Paths.sound('scrollMenu'));
@@ -332,6 +348,9 @@ class ControlsSubState extends MusicBeatSubstate
 					// Reset to Default
 					ClientPrefs.resetKeys(!onKeyboardMode);
 					ClientPrefs.reloadVolumeKeys();
+					#if winrt
+					ClientPrefs.saveSettings();
+					#end
 					var lastSel:Int = curSelected;
 					createTexts();
 					curSelected = lastSel;
@@ -342,9 +361,33 @@ class ControlsSubState extends MusicBeatSubstate
 		}
 		else
 		{
+			#if winrt
+			if (waitReleaseBeforeBind)
+			{
+				var anyPadHeld:Bool = FlxG.gamepads.anyPressed(ANY)
+					|| FlxG.gamepads.anyPressed(LEFT_TRIGGER)
+					|| FlxG.gamepads.anyPressed(RIGHT_TRIGGER);
+				if (!anyPadHeld)
+				{
+					for (gp in FlxG.gamepads.getActiveGamepads())
+					{
+						if (gp != null && (gp.analog.value.LEFT_TRIGGER > 0.25 || gp.analog.value.RIGHT_TRIGGER > 0.25))
+						{
+							anyPadHeld = true;
+							break;
+						}
+					}
+				}
+				if (!FlxG.keys.pressed.ENTER && !anyPadHeld)
+					waitReleaseBeforeBind = false;
+				super.update(elapsed);
+				return;
+			}
+			#end
+
 			var altNum:Int = curAlt ? 1 : 0;
 			var curOption:Array<Dynamic> = options[curOptions[curSelected]];
-			if(FlxG.keys.pressed.ESCAPE || FlxG.gamepads.anyPressed(B))
+			if(FlxG.keys.pressed.ESCAPE || #if winrt (!onKeyboardMode && FlxG.gamepads.anyPressed(B)) #else FlxG.gamepads.anyPressed(B) #end)
 			{
 				holdingEsc += elapsed;
 				if(holdingEsc > 0.5)
@@ -353,7 +396,7 @@ class ControlsSubState extends MusicBeatSubstate
 					closeBinding();
 				}
 			}
-			else if (FlxG.keys.pressed.BACKSPACE || FlxG.gamepads.anyPressed(BACK))
+			else if (FlxG.keys.pressed.BACKSPACE || #if winrt (!onKeyboardMode && FlxG.gamepads.anyPressed(BACK)) #else FlxG.gamepads.anyPressed(BACK) #end)
 			{
 				holdingEsc += elapsed;
 				if(holdingEsc > 0.5)
@@ -364,6 +407,9 @@ class ControlsSubState extends MusicBeatSubstate
 						ClientPrefs.gamepadBinds.get(curOption[2])[altNum] = NONE;
 					ClientPrefs.clearInvalidKeys(curOption[2]);
 					updateBind(Math.floor(curSelected * 2) + altNum, onKeyboardMode ? InputFormatter.getKeyName(NONE) : InputFormatter.getGamepadName(NONE));
+					#if winrt
+					ClientPrefs.saveSettings();
+					#end
 					FlxG.sound.play(Paths.sound('cancelMenu'));
 					closeBinding();
 				}
@@ -393,6 +439,87 @@ class ControlsSubState extends MusicBeatSubstate
 						}
 					}
 				}
+				#if winrt
+				else
+				{
+					var keyPressed:Null<FlxGamepadInputID> = NONE;
+					var keyReleased:Null<FlxGamepadInputID> = NONE;
+
+					final bindableButtons:Array<FlxGamepadInputID> = [
+						A, X, Y,
+						LEFT_SHOULDER, RIGHT_SHOULDER,
+						LEFT_TRIGGER, RIGHT_TRIGGER,
+						DPAD_LEFT, DPAD_DOWN, DPAD_UP, DPAD_RIGHT,
+						LEFT_STICK_DIGITAL_LEFT, LEFT_STICK_DIGITAL_DOWN, LEFT_STICK_DIGITAL_UP, LEFT_STICK_DIGITAL_RIGHT,
+						RIGHT_STICK_DIGITAL_LEFT, RIGHT_STICK_DIGITAL_DOWN, RIGHT_STICK_DIGITAL_UP, RIGHT_STICK_DIGITAL_RIGHT,
+						LEFT_STICK_CLICK, RIGHT_STICK_CLICK,
+						START
+					];
+
+					for (btn in bindableButtons)
+					{
+						if (FlxG.gamepads.anyJustPressed(btn))
+						{
+							keyPressed = btn;
+							break;
+						}
+					}
+
+					if (keyPressed == NONE)
+					{
+						for (gamepad in FlxG.gamepads.getActiveGamepads())
+						{
+							if (gamepad != null)
+							{
+								if (gamepad.analog.value.LEFT_TRIGGER > 0.35)
+								{
+									keyPressed = LEFT_TRIGGER;
+									break;
+								}
+								if (gamepad.analog.value.RIGHT_TRIGGER > 0.35)
+								{
+									keyPressed = RIGHT_TRIGGER;
+									break;
+								}
+							}
+						}
+					}
+
+					if (keyPressed == NONE)
+					{
+						if (FlxG.gamepads.anyJustReleased(B))
+							keyReleased = B;
+						else if (FlxG.gamepads.anyJustReleased(BACK))
+							keyReleased = BACK;
+						else
+						{
+							for (gamepad in FlxG.gamepads.getActiveGamepads())
+							{
+								if (gamepad != null)
+								{
+									var p:Null<FlxGamepadInputID> = gamepad.firstJustPressedID();
+									if (p != null && p != NONE && p != B && p != BACK)
+									{
+										keyPressed = p;
+										break;
+									}
+								}
+							}
+						}
+					}
+
+					if (keyPressed != NONE && keyPressed != FlxGamepadInputID.BACK && keyPressed != FlxGamepadInputID.B)
+					{
+						curButtons[altNum] = keyPressed;
+						changed = true;
+					}
+					else if (keyReleased != NONE && (keyReleased == FlxGamepadInputID.BACK || keyReleased == FlxGamepadInputID.B))
+					{
+						curButtons[altNum] = keyReleased;
+						changed = true;
+					}
+				}
+				#else
 				else if(FlxG.gamepads.anyJustPressed(ANY) || FlxG.gamepads.anyJustPressed(LEFT_TRIGGER) || FlxG.gamepads.anyJustPressed(RIGHT_TRIGGER) || FlxG.gamepads.anyJustReleased(ANY))
 				{
 					var keyPressed:Null<FlxGamepadInputID> = NONE;
@@ -427,6 +554,7 @@ class ControlsSubState extends MusicBeatSubstate
 						changed = true;
 					}
 				}
+				#end
 
 				if(changed)
 				{
@@ -459,6 +587,9 @@ class ControlsSubState extends MusicBeatSubstate
 						updateBind(Math.floor(curSelected * 2) + n, key);
 					}
 					FlxG.sound.play(Paths.sound('confirmMenu'));
+					#if winrt
+					ClientPrefs.saveSettings();
+					#end
 					closeBinding();
 				}
 			}

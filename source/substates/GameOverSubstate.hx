@@ -60,11 +60,20 @@ class GameOverSubstate extends MusicBeatSubstate
 	{
 		instance = this;
 
-		#if (FEATURE_HAPTICS || winrt)
+		#if winrt
+		if (ClientPrefs.data.gameOverVibration)
+			HapticUtil.vibrateGameOver(true);
+		else if (HapticUtil.hapticsAvailable && ClientPrefs.data.hapticsMode == 'All')
+			HapticUtil.vibrateGameOver(false);
+		#elseif FEATURE_HAPTICS
 		if (HapticUtil.hapticsAvailable && (ClientPrefs.data.hapticsMode == 'All' || ClientPrefs.data.gameOverVibration))
 			HapticUtil.vibrateGameOver();
-		else #end if (ClientPrefs.data.gameOverVibration)
+		else if (ClientPrefs.data.gameOverVibration)
 			Haptic.vibrate(0, 500);
+		#else
+		if (ClientPrefs.data.gameOverVibration)
+			Haptic.vibrate(0, 500);
+		#end
 
 		Conductor.songPosition = 0;
 

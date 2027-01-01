@@ -45,7 +45,14 @@ class GraphicsSettingsSubState extends BaseOptionsMenu
 			BOOL);
 		addOption(option);
 
-		#if !html5 //Apparently other framerates isn't correctly supported on Browser? Probably it has some V-Sync shit enabled by default, idk
+		#if winrt
+		var option:Option = new Option('120 Frame',
+			'Activates 120 FPS without VSync or VRR (unchecked = 60 FPS).',
+			'fps120',
+			BOOL);
+		option.onChange = onChangeFramerate;
+		addOption(option);
+		#elseif !html5 //Apparently other framerates isn't correctly supported on Browser? Probably it has some V-Sync shit enabled by default, idk
 		var option:Option = new Option('Framerate',
 			"Pretty self explanatory, isn't it?",
 			'framerate',
@@ -85,6 +92,11 @@ class GraphicsSettingsSubState extends BaseOptionsMenu
 
 	function onChangeFramerate()
 	{
+		#if winrt
+		ClientPrefs.data.framerate = ClientPrefs.data.fps120 ? 120 : 60;
+		ClientPrefs.data.vsync = false;
+		ClientPrefs.applyFramerate();
+		#else
 		if(ClientPrefs.data.framerate > FlxG.drawFramerate)
 		{
 			#if mobile
@@ -109,6 +121,7 @@ class GraphicsSettingsSubState extends BaseOptionsMenu
 				FlxG.updateFramerate = ClientPrefs.data.framerate;
 			}
 		}
+		#end
 	}
 
 	override function changeSelection(change:Int = 0)

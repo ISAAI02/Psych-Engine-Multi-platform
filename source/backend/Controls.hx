@@ -128,7 +128,7 @@ class Controls
 		;
 	}
 
-	public var controllerMode:Bool = false;
+	public var controllerMode:Bool = #if winrt true #else false #end;
 	private function _myGamepadJustPressed(keys:Array<FlxGamepadInputID>):Bool
 	{
 		if(keys != null)

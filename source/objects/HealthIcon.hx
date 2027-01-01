@@ -5,13 +5,44 @@ class HealthIcon extends FlxSprite
 	public var sprTracker:FlxSprite;
 	private var isPlayer:Bool = false;
 	private var char:String = '';
+	public var pendingChar:String = null;
+	public var pendingModDir:String = null;
+	private var _pendingAllowGPU:Bool = true;
 
-	public function new(char:String = 'face', isPlayer:Bool = false, ?allowGPU:Bool = true)
+	public function new(char:String = 'face', isPlayer:Bool = false, ?allowGPU:Bool = true, ?deferLoad:Bool = false)
 	{
 		super();
 		this.isPlayer = isPlayer;
-		changeIcon(char, allowGPU);
+		if (deferLoad)
+		{
+			this.pendingChar = char;
+			this._pendingAllowGPU = (allowGPU != false);
+		}
+		else
+		{
+			changeIcon(char, allowGPU);
+		}
 		scrollFactor.set();
+	}
+
+	public function ensureLoaded():Bool
+	{
+		if (pendingChar == null)
+			return false;
+
+		var targetChar:String = pendingChar;
+		pendingChar = null;
+		#if MODS_ALLOWED
+		var prevMod:String = Mods.currentModDirectory;
+		Mods.currentModDirectory = (pendingModDir != null) ? pendingModDir : '';
+		changeIcon(targetChar, _pendingAllowGPU);
+		Mods.currentModDirectory = prevMod;
+		#else
+		changeIcon(targetChar, _pendingAllowGPU);
+		#end
+		if (sprTracker != null)
+			setPosition(sprTracker.x + sprTracker.width + 12, sprTracker.y - 30);
+		return true;
 	}
 
 	override function update(elapsed:Float)

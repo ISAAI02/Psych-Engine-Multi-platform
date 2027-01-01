@@ -45,6 +45,9 @@ class StoryMenuState extends MusicBeatState
 
 	override function create()
 	{
+		#if winrt
+		StorageUtil.ensureUSBModsReadyBlocking();
+		#end
 		Paths.clearStoredMemory();
 		Paths.clearUnusedMemory();
 
@@ -267,13 +270,13 @@ class StoryMenuState extends MusicBeatState
 			else if (changeDiff)
 				changeDifficulty();
 
-			if(FlxG.keys.justPressed.CONTROL #if mobile || touchPad.buttonX.justPressed #end)
+			if(FlxG.keys.justPressed.CONTROL #if mobile || touchPad.buttonX.justPressed #elseif winrt || FlxG.gamepads.anyJustPressed(X) #end)
 			{
 				persistentUpdate = false;
 				openSubState(new GameplayChangersSubstate());
 				removeTouchPad();
 			}
-			else if(controls.RESET #if mobile || touchPad.buttonY.justPressed #end)
+			else if(controls.RESET #if mobile || touchPad.buttonY.justPressed #elseif winrt || FlxG.gamepads.anyJustPressed(Y) #end)
 			{
 				persistentUpdate = false;
 				openSubState(new ResetScoreSubState('', curDifficulty, '', curWeek));

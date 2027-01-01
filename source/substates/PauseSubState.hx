@@ -32,6 +32,9 @@ class PauseSubState extends MusicBeatSubstate
 
 	override function create()
 	{
+		#if winrt
+		HapticUtil.stop();
+		#end
 		if(Difficulty.list.length < 2) menuItemsOG.remove('Change Difficulty'); //No need to change difficulty if there is only one!
 		if(PlayState.chartingMode)
 		{
@@ -140,7 +143,23 @@ class PauseSubState extends MusicBeatSubstate
 		add(missingText);
 
 		regenMenu();
+		#if winrt
+		var pauseCam:FlxCamera = FlxG.cameras.list[FlxG.cameras.list.length - 1];
+		var camIdx:Int = FlxG.cameras.list.length - 1;
+		while (camIdx >= 0)
+		{
+			var cand:FlxCamera = FlxG.cameras.list[camIdx];
+			if (cand != null && cand.visible && (cand.flashSprite == null || cand.flashSprite.visible))
+			{
+				pauseCam = cand;
+				break;
+			}
+			camIdx--;
+		}
+		cameras = [pauseCam];
+		#else
 		cameras = [FlxG.cameras.list[FlxG.cameras.list.length - 1]];
+		#end
 
 		addTouchPad(menuItems.contains('Skip Time') ? 'LEFT_FULL' : 'UP_DOWN', 'A');
 		addTouchPadCamera();

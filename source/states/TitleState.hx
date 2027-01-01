@@ -345,6 +345,19 @@ class TitleState extends MusicBeatState
 
 	var transitioning:Bool = false;
 	private static var playJingle:Bool = false;
+	#if winrt
+	private var mainMenuWarmIdx:Int = -1;
+	private static final mainMenuWarmList:Array<String> = [
+		'IMG:menuBG',
+		'IMG:menuDesat',
+		'ATLAS:mainmenu/menu_story_mode',
+		'ATLAS:mainmenu/menu_freeplay',
+		'ATLAS:mainmenu/menu_mods',
+		'ATLAS:mainmenu/menu_credits',
+		'ATLAS:mainmenu/menu_achievements',
+		'ATLAS:mainmenu/menu_options'
+	];
+	#end
 	
 	var newTitle:Bool = false;
 	var titleTimer:Float = 0;
@@ -377,6 +390,21 @@ class TitleState extends MusicBeatState
 
 		// EASTER EGG
 
+		#if winrt
+		if (transitioning && mainMenuWarmIdx >= 0 && mainMenuWarmIdx < mainMenuWarmList.length)
+		{
+			var item:String = mainMenuWarmList[mainMenuWarmIdx++];
+			try
+			{
+				if (item.startsWith('IMG:'))
+					Paths.image(item.substr(4));
+				else if (item.startsWith('ATLAS:'))
+					Paths.getSparrowAtlas(item.substr(6));
+			}
+			catch (e:Dynamic) {}
+		}
+		#end
+
 		if (initialized && !transitioning && skippedIntro)
 		{
 			if (newTitle && !pressedEnter)
@@ -400,8 +428,14 @@ class TitleState extends MusicBeatState
 
 				FlxG.camera.flash(ClientPrefs.data.flashing ? FlxColor.WHITE : 0x4CFFFFFF, 1);
 				FlxG.sound.play(Paths.sound('confirmMenu'), 0.7);
+				#if winrt
+				HapticUtil.vibrateMenuConfirm();
+				#end
 
 				transitioning = true;
+				#if winrt
+				mainMenuWarmIdx = 0;
+				#end
 				// FlxG.sound.music.stop();
 
 				new FlxTimer().start(1, function(tmr:FlxTimer)

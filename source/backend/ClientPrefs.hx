@@ -23,6 +23,7 @@ import states.TitleState;
 	public var hapticsIntensity:Float = 1.0;
 	#if winrt
 	public var gripVibrationIntensity:Float = 1.0;
+	public var fps120:Bool = false;
 	#end
 	public var bluetoothAutoOffset:Bool = true;
 	public var bluetoothAutoDetect:Bool = true;
@@ -240,17 +241,43 @@ class ClientPrefs {
 		if(Main.fpsVar != null)
 			Main.fpsVar.visible = data.showFPS;
 
+		#if !winrt
 		applyVSync(data.vsync);
+		#end
 
 		#if (!html5 && !switch)
 		FlxG.autoPause = #if winrt false #else ClientPrefs.data.autoPause #end;
 
 		if(FlxG.save.data.framerate == null) {
 			final refreshRate:Int = FlxG.stage.application.window.displayMode.refreshRate;
-			data.framerate = Std.int(FlxMath.bound(refreshRate, 60, 240));
+			data.framerate = #if winrt 60 #else Std.int(FlxMath.bound(refreshRate, 60, 240)) #end;
+		}
+		#if winrt
+		if(FlxG.save.data.uwpDefault60 == null) {
+			data.fps120 = false;
+			data.framerate = 60;
+			data.vsync = false;
+			FlxG.save.data.fps120 = false;
+			FlxG.save.data.framerate = 60;
+			FlxG.save.data.vsync = false;
+			FlxG.save.data.uwpDefault60 = true;
+			FlxG.save.flush();
+		} else if (FlxG.save.data.fps120 == null) {
+			data.fps120 = (data.framerate >= 120);
+			FlxG.save.data.fps120 = data.fps120;
+			FlxG.save.flush();
+		}
+		data.framerate = data.fps120 ? 120 : 60;
+		data.vsync = false;
+		if (FlxG.stage != null && FlxG.stage.window != null) {
+			FlxG.stage.window.vsync = false;
 		}
 		#end
+		#end
 
+		#if winrt
+		applyFramerate();
+		#else
 		#if mobile
 		if (data.fpsRework)
 			FlxG.stage.window.frameRate = data.framerate;
@@ -268,6 +295,7 @@ class ClientPrefs {
 				FlxG.updateFramerate = data.framerate;
 			}
 		}
+		#end
 
 		if(FlxG.save.data.gameplaySettings != null)
 		{
@@ -308,6 +336,42 @@ class ClientPrefs {
 			}
 			reloadVolumeKeys();
 		}
+	}
+
+	public static function applyFramerate():Void
+	{
+		#if winrt
+		FlxG.fixedTimestep = false;
+		data.vsync = false;
+		data.framerate = data.fps120 ? 120 : 60;
+		#end
+		final targetFps:Int = data.framerate;
+		if (targetFps > FlxG.drawFramerate)
+		{
+			FlxG.updateFramerate = targetFps;
+			FlxG.drawFramerate = targetFps;
+		}
+		else
+		{
+			FlxG.drawFramerate = targetFps;
+			FlxG.updateFramerate = targetFps;
+		}
+		if (FlxG.stage != null)
+		{
+			FlxG.stage.frameRate = targetFps;
+			if (FlxG.stage.window != null)
+			{
+				FlxG.stage.window.frameRate = targetFps;
+				#if winrt
+				if (FlxG.stage.window.vsync != false)
+					FlxG.stage.window.vsync = false;
+				#end
+			}
+		}
+		#if winrt
+		if (FlxG.game != null)
+			FlxG.game.focusLostFramerate = targetFps;
+		#end
 	}
 
 	inline public static function getEffectiveNoteOffset():Int

@@ -9,6 +9,9 @@ import flash.geom.Rectangle;
 import haxe.Json;
 
 import flixel.util.FlxSpriteUtil;
+#if winrt
+import flixel.addons.display.shapes.FlxShapeCircle;
+#end
 import objects.AttachedSprite;
 import options.ModSettingsSubState;
 
@@ -47,6 +50,12 @@ class ModsMenuState extends MusicBeatState
 	var noModsTxt:FlxText;
 
 	var _lastControllerMode:Bool = false;
+	#if winrt
+	var controllerPointer:FlxShapeCircle;
+	var cursorActive:Bool = false;
+	var cursorHoldingMod:Bool = false;
+	var cursorPressPos:FlxPoint = new FlxPoint();
+	#end
 	var startMod:String = null;
 	public function new(startMod:String = null)
 	{
@@ -55,15 +64,22 @@ class ModsMenuState extends MusicBeatState
 	}
 	override function create()
 	{
+		#if winrt
+		StorageUtil.ensureUSBModsReadyBlocking();
+		var daButton:String = "B";
+		#else
 		var daButton:String = "BACKSPACE";
 
 		if (controls.mobileC)
 			daButton = 'B';
+		#end
 		Paths.clearStoredMemory();
 		Paths.clearUnusedMemory();
 		persistentUpdate = false;
 
+		#if !winrt
 		Mods.updatedOnState = false;
+		#end
 		modsList = Mods.parseList();
 		Mods.loadTopMod();
 
@@ -173,9 +189,14 @@ class ModsMenuState extends MusicBeatState
 			buttonEnableAll.visible = true;
 
 			var myX = bgList.x + bgList.width + 20;
+			#if winrt
+			var emptyModsMessage:String = "NO SE ENCONTRARON MODS EN USB\nCREA LA CARPETA \"xbox/mods\" EN TU USB,\nMETE AHI LAS CARPETAS DE TUS MODS\n(PULSA Y PARA RECARGAR O B PARA SALIR)";
+			noModsTxt = new FlxText(myX, 0, FlxG.width - myX - 20, emptyModsMessage, 32);
+			#else
 			noModsTxt = new FlxText(myX, 0, FlxG.width - myX - 20, Language.getPhrase('no_mods_installed', "NO MODS INSTALLED\nPRESS {1} TO EXIT OR INSTALL A MOD", [daButton]), 48);
 			if(FlxG.random.bool(0.1)) noModsTxt.text += '\nBITCH.'; //meanie
-			noModsTxt.setFormat(Paths.font("vcr.ttf"), 32, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+			#end
+			noModsTxt.setFormat(Paths.font("vcr.ttf"), #if winrt 28 #else 32 #end, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 			noModsTxt.borderSize = 2;
 			add(noModsTxt);
 			noModsTxt.screenCenter(Y);
@@ -187,6 +208,9 @@ class ModsMenuState extends MusicBeatState
 			FlxG.autoPause = false;
 			changeSelectedMod();
 			addTouchPad('NONE', 'B');
+			#if winrt
+			initControllerPointer();
+			#end
 			return super.create();
 		}
 		//
@@ -323,8 +347,55 @@ class ModsMenuState extends MusicBeatState
 		if (controls.mobileC)
 			touchPad.alpha = 0.3;
 		#end
+		#if winrt
+		initControllerPointer();
+		#end
 		super.create();
 	}
+
+	#if winrt
+	function initControllerPointer()
+	{
+		if (controllerPointer != null)
+			return;
+		controllerPointer = new FlxShapeCircle(0, 0, 14, {thickness: 2, color: FlxColor.BLACK}, FlxColor.WHITE);
+		controllerPointer.offset.set(14, 14);
+		controllerPointer.screenCenter();
+		controllerPointer.alpha = 0.85;
+		controllerPointer.visible = false;
+		add(controllerPointer);
+	}
+
+	inline function pointerOverlapsObj(x:Float, y:Float, spr:FlxSpriteGroup):Bool
+	{
+		return (spr != null && spr.visible && spr.active && x >= spr.x && x <= spr.x + spr.width && y >= spr.y && y <= spr.y + spr.height);
+	}
+
+	inline function pointerOverlapsButton(x:Float, y:Float, btn:MenuButton):Bool
+	{
+		return (btn != null && btn.visible && btn.enabled && x >= btn.bg.x && x <= btn.bg.x + btn.bg.width && y >= btn.bg.y && y <= btn.bg.y + btn.bg.height);
+	}
+
+	function hideControllerCursor()
+	{
+		cursorActive = false;
+		if (cursorHoldingMod)
+		{
+			cursorHoldingMod = false;
+			holdingMod = false;
+			holdingElapsed = 0;
+			updateItemPositions();
+		}
+		if (controllerPointer != null)
+			controllerPointer.visible = false;
+	}
+
+	override function destroy()
+	{
+		cursorPressPos.put();
+		super.destroy();
+	}
+	#end
 	
 	var nextAttempt:Float = 1;
 	var holdingMod:Bool = false;
@@ -338,6 +409,16 @@ class ModsMenuState extends MusicBeatState
 	override function update(elapsed:Float)
 	{
 		toggleAllCooldown = false;
+		#if winrt
+		if (!exiting && FlxG.gamepads.anyJustPressed(Y))
+		{
+			exiting = true;
+			saveTxt();
+			FlxG.sound.play(Paths.sound('scrollMenu'), 0.6);
+			MusicBeatState.switchState(new states.XboxModsPreloadState(true));
+			return;
+		}
+		#end
 		if(controls.BACK && hoveringOnMods && !exiting)
 		{
 			exiting = true;
@@ -368,20 +449,189 @@ class ModsMenuState extends MusicBeatState
 		if(Math.abs(FlxG.mouse.deltaX) > 10 || Math.abs(FlxG.mouse.deltaY) > 10)
 		{
 			controls.controllerMode = false;
+			#if winrt hideControllerCursor(); #end
 			if(!FlxG.mouse.visible) FlxG.mouse.visible = true;
 		}
 		
 		if(controls.controllerMode != _lastControllerMode)
 		{
 			if(controls.controllerMode) FlxG.mouse.visible = false;
+			#if winrt else hideControllerCursor(); #end
 			_lastControllerMode = controls.controllerMode;
 		}
+
+		#if winrt
+		// Right Analog Stick virtual cursor + A button left click (keeps D-Pad fast navigation working anytime)
+		var rightStickX:Float = 0;
+		var rightStickY:Float = 0;
+		var rightStickMoved:Bool = false;
+		for (gamepad in FlxG.gamepads.getActiveGamepads())
+		{
+			var rx:Float = gamepad.getXAxis(RIGHT_ANALOG_STICK);
+			var ry:Float = gamepad.getYAxis(RIGHT_ANALOG_STICK);
+			if (Math.abs(rx) < 0.15) rx = 0;
+			if (Math.abs(ry) < 0.15) ry = 0;
+			if (rx != 0 || ry != 0)
+			{
+				rightStickX = rx;
+				rightStickY = ry;
+				rightStickMoved = true;
+				break;
+			}
+		}
+
+		if (rightStickMoved)
+		{
+			controls.controllerMode = true;
+			cursorActive = true;
+			if (controllerPointer != null)
+				controllerPointer.visible = true;
+		}
+		else if (FlxG.gamepads.anyJustPressed(DPAD_UP) || FlxG.gamepads.anyJustPressed(DPAD_DOWN)
+			|| FlxG.gamepads.anyJustPressed(DPAD_LEFT) || FlxG.gamepads.anyJustPressed(DPAD_RIGHT)
+			|| FlxG.gamepads.anyJustPressed(LEFT_TRIGGER) || FlxG.gamepads.anyJustPressed(RIGHT_TRIGGER))
+		{
+			if (cursorActive)
+			{
+				hideControllerCursor();
+				if (buttonReload != null) buttonReload.onFocus = false;
+				if (buttonEnableAll != null) buttonEnableAll.onFocus = false;
+				if (buttonDisableAll != null) buttonDisableAll.onFocus = false;
+				for (b in buttons) if (b != null) b.onFocus = false;
+				if (!hoveringOnMods)
+				{
+					var btn = getButton();
+					if (btn != null && btn.enabled) btn.ignoreCheck = btn.onFocus = true;
+				}
+			}
+		}
+
+		var consumedCursorAccept:Bool = false;
+		if (cursorActive && controllerPointer != null)
+		{
+			controllerPointer.x = Math.max(0, Math.min(FlxG.width, controllerPointer.x + rightStickX * 850 * elapsed));
+			controllerPointer.y = Math.max(0, Math.min(FlxG.height, controllerPointer.y + rightStickY * 850 * elapsed));
+			var aHeld:Bool = FlxG.gamepads.anyPressed(A);
+			controllerPointer.alpha = aHeld ? 1.0 : 0.85;
+			var ptrScale:Float = aHeld ? 0.85 : 1.0;
+			controllerPointer.scale.set(ptrScale, ptrScale);
+
+			var px:Float = controllerPointer.x;
+			var py:Float = controllerPointer.y;
+			var hoveredButton:MenuButton = null;
+
+			if (!cursorHoldingMod)
+			{
+				var candidates:Array<MenuButton> = [buttonReload, buttonEnableAll, buttonDisableAll];
+				for (b in buttons) candidates.push(b);
+				for (b in candidates)
+				{
+					if (pointerOverlapsButton(px, py, b))
+					{
+						hoveredButton = b;
+						break;
+					}
+				}
+				for (b in candidates)
+				{
+					if (b != null && b.enabled && b.visible)
+						b.onFocus = (b == hoveredButton);
+				}
+			}
+
+			if (FlxG.gamepads.anyJustPressed(A))
+			{
+				if (hoveredButton != null && hoveredButton.onClick != null)
+				{
+					hoveredButton.onClick();
+					consumedCursorAccept = true;
+				}
+				else if (modsList.all.length > 0)
+				{
+					for (i in centerMod-2...centerMod+3)
+					{
+						var mod = modsGroup.members[i];
+						if (mod != null && mod.visible && pointerOverlapsObj(px, py, mod))
+						{
+							hoveringOnMods = true;
+							curSelectedMod = i;
+							changeSelectedMod();
+							if (modsList.all.length > 1)
+							{
+								cursorHoldingMod = true;
+								cursorPressPos.set(px, py);
+								mouseOffsets.x = px - mod.x;
+								mouseOffsets.y = py - mod.y;
+							}
+							consumedCursorAccept = true;
+							break;
+						}
+					}
+				}
+			}
+			else if (cursorHoldingMod && aHeld && modsList.all.length > 1)
+			{
+				var curMod:ModItem = modsGroup.members[curSelectedMod];
+				if (curMod != null)
+				{
+					if (!holdingMod && (Math.abs(px - cursorPressPos.x) > 10 || Math.abs(py - cursorPressPos.y) > 10))
+						holdingMod = true;
+
+					if (holdingMod)
+					{
+						var moved:Bool = false;
+						for (i in centerMod-2...centerMod+3)
+						{
+							var mod = modsGroup.members[i];
+							if (mod != null && mod.visible && pointerOverlapsObj(px, py, mod) && curSelectedMod != i)
+							{
+								moveModToPosition(i);
+								moved = true;
+								break;
+							}
+						}
+
+						if (!moved)
+						{
+							var factor:Float = -1;
+							if (py < bgList.y)
+								factor = Math.abs(Math.max(0.2, Math.min(0.5, 0.5 - (bgList.y - py) / 100)));
+							else if (py > bgList.y + bgList.height)
+								factor = Math.abs(Math.max(0.2, Math.min(0.5, 0.5 - (py - bgList.y - bgList.height) / 100)));
+
+							if (factor >= 0)
+							{
+								holdingElapsed += elapsed;
+								if (holdingElapsed >= factor)
+								{
+									holdingElapsed = 0;
+									var newPos = curSelectedMod;
+									if (py < bgList.y) newPos--;
+									else newPos++;
+									moveModToPosition(Std.int(Math.max(0, Math.min(modsGroup.length - 1, newPos))));
+								}
+							}
+						}
+						curMod.x = px - mouseOffsets.x;
+						curMod.y = py - mouseOffsets.y;
+					}
+				}
+			}
+			else if (cursorHoldingMod && !aHeld)
+			{
+				cursorHoldingMod = false;
+				holdingMod = false;
+				holdingElapsed = 0;
+				updateItemPositions();
+			}
+		}
+		#end
 
 		if(controls.UI_DOWN_R || controls.UI_UP_R) holdTime = 0;
 
 		if(modsList.all.length > 0)
 		{
-			if(controls.controllerMode && holdingMod)
+			if(controls.controllerMode && holdingMod #if winrt && !cursorHoldingMod #end)
 			{
 				holdingMod = false;
 				holdingElapsed = 0;
@@ -498,7 +748,16 @@ class ModsMenuState extends MusicBeatState
 			{
 				if(hoveringOnMods)
 				{
+					#if winrt
+					if(controls.ACCEPT && !consumedCursorAccept)
+					{
+						var toggleBtn = buttons[buttons.length - 1];
+						if(toggleBtn != null && toggleBtn.onClick != null) toggleBtn.onClick();
+					}
+					else if(!cursorActive && controls.UI_RIGHT_P)
+					#else
 					if(controls.UI_RIGHT_P)
+					#end
 					{
 						hoveringOnMods = false;
 						var button = getButton();
@@ -516,7 +775,7 @@ class ModsMenuState extends MusicBeatState
 						button.ignoreCheck = button.onFocus = false;
 						changeSelectedMod();
 					}
-					else if(controls.ACCEPT)
+					else if(controls.ACCEPT #if winrt && !consumedCursorAccept #end)
 					{
 						var button = getButton();
 						if(button.onClick != null) button.onClick();
@@ -571,6 +830,7 @@ class ModsMenuState extends MusicBeatState
 			noModsSine += 180 * elapsed;
 			noModsTxt.alpha = 1 - Math.sin((Math.PI * noModsSine) / 180);
 			
+			#if !winrt
 			// Keep refreshing mods list every 2 seconds until you add a mod on the folder
 			nextAttempt -= elapsed;
 			if(nextAttempt < 0)
@@ -585,6 +845,7 @@ class ModsMenuState extends MusicBeatState
 					reload();
 				}
 			}
+			#end
 		}
 		super.update(elapsed);
 	}
@@ -770,10 +1031,14 @@ class ModsMenuState extends MusicBeatState
 	{
 		saveTxt();
 		FlxG.autoPause = ClientPrefs.data.autoPause;
+		#if winrt
+		MusicBeatState.switchState(new states.XboxModsPreloadState(true));
+		#else
 		FlxTransitionableState.skipNextTransIn = true;
 		FlxTransitionableState.skipNextTransOut = true;
 		var curMod:ModItem = modsGroup.members[curSelectedMod];
 		MusicBeatState.switchState(new ModsMenuState(curMod != null ? curMod.folder : null));
+		#end
 	}
 	
 	function saveTxt()
@@ -790,8 +1055,15 @@ class ModsMenuState extends MusicBeatState
 			fileStr += '$mod|$on';
 		}
 
+		#if winrt
+		try {
+			File.saveContent(StorageUtil.getModsListPath(), fileStr);
+		} catch(e:Dynamic) { trace(e); }
+		Mods.reloadModListOnce();
+		#else
 		var path:String = #if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'modsList.txt';
 		File.saveContent(path, fileStr);
+		#end
 		Mods.parseList();
 		Mods.loadTopMod();
 	}
@@ -822,12 +1094,12 @@ class ModItem extends FlxSpriteGroup
 		pack = Mods.getPack(folder);
 
 		var path:String = Paths.mods('$folder/data/settings.json');
-		if(FileSystem.exists(path))
+		if(Paths.fastModOrDiskExists(path))
 		{
 			try
 			{
 				//trace('trying to load settings: $folder');
-				settings = tjson.TJSON.parse(File.getContent(path));
+				settings = tjson.TJSON.parse(Paths.getCachedText(path));
 			}
 			catch(e:Dynamic)
 			{
@@ -854,7 +1126,7 @@ class ModItem extends FlxSpriteGroup
 
 		var isPixel = false;
 		var file:String = Paths.mods('$folder/pack.png');
-		if (!FileSystem.exists(file))
+		if (!Paths.fastModOrDiskExists(file))
 		{
 			file = Paths.mods('$folder/pack-pixel.png');
 			isPixel = true;
@@ -868,7 +1140,7 @@ class ModItem extends FlxSpriteGroup
 			icon.loadGraphic(cachedIcon, true, 150, 150);
 			if(isPixel) icon.antialiasing = false;
 		}
-		else if (FileSystem.exists(file))
+		else if (Paths.fastModOrDiskExists(file))
 		{
 			bmp = BitmapData.fromFile(file);
 			if (bmp != null)

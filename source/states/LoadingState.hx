@@ -15,6 +15,9 @@ import flash.media.Sound;
 
 import backend.Song;
 import backend.StageData;
+#if (winrt && MODS_ALLOWED)
+import backend.SongAssetResolver;
+#end
 import objects.Character;
 
 import sys.thread.Thread;
@@ -39,6 +42,13 @@ class LoadingState extends MusicBeatState
 	static var requestedBitmaps:Map<String, BitmapData> = [];
 	static var mutex:Mutex;
 	static var threadPool:FixedThreadPool = null;
+
+	#if winrt
+	static var pendingUsbSongSync:Bool = false;
+	static var hadUsbSongSyncThisLoad:Bool = false;
+	static var maxUsbProgressRatio:Float = 0;
+	var usbStatusText:FlxText;
+	#end
 
 	function new(target:FlxState, stopMusic:Bool)
 	{
@@ -100,10 +110,10 @@ class LoadingState extends MusicBeatState
 		barWidth = Std.int(barBack.width - 10);
 
 		#if HSCRIPT_ALLOWED
-		if(Mods.currentModDirectory != null && Mods.currentModDirectory.trim().length > 0)
+		if(#if winrt !pendingUsbSongSync && #end Mods.currentModDirectory != null && Mods.currentModDirectory.trim().length > 0)
 		{
-			var scriptPath:String = 'mods/${Mods.currentModDirectory}/data/LoadingScreen.hx'; //mods/My-Mod/data/LoadingScreen.hx
-			if(FileSystem.exists(scriptPath))
+			var scriptPath:String = #if winrt Paths.mods('${Mods.currentModDirectory}/data/LoadingScreen.hx') #else 'mods/${Mods.currentModDirectory}/data/LoadingScreen.hx' #end; //mods/My-Mod/data/LoadingScreen.hx
+			if(Paths.fastModOrDiskExists(scriptPath))
 			{
 				try
 				{
@@ -171,6 +181,12 @@ class LoadingState extends MusicBeatState
 		funkay.updateHitbox();
 		addBehindBar(funkay);
 		#end
+		#if winrt
+		usbStatusText = new FlxText(150, 688, FlxG.width - 300, '', 18);
+		usbStatusText.setFormat(Paths.font("vcr.ttf"), 18, 0xFFEAD9FF, CENTER, OUTLINE_FAST, FlxColor.BLACK);
+		usbStatusText.borderSize = 1.5;
+		addBehindBar(usbStatusText);
+		#end
 		super.create();
 
 		if (stateChangeDelay <= 0 && checkLoaded())
@@ -193,6 +209,62 @@ class LoadingState extends MusicBeatState
 
 		if (!transitioning)
 		{
+			#if winrt
+			if (pendingUsbSongSync)
+			{
+				Paths.drainPendingModRamEntries();
+
+				final syncState:Int = StorageUtil.getUSBLoadState();
+				final stillScanning:Bool = StorageUtil.isUSBScanStillRunning();
+				final total:Int = StorageUtil.getUSBTotalFiles();
+				final done:Int = StorageUtil.getUSBDoneFiles();
+				final curMod:String = StorageUtil.getUSBCurrentMod();
+				final modLabel:String = (curMod != null && curMod.length > 0 && curMod != 'mods') ? curMod : 'mod';
+
+				if (syncState != 2)
+				{
+					final cap:Float = stillScanning ? 0.85 : 1.0;
+					final ratio:Float = (total > 0) ? (Math.max(0.0, Math.min(1.0, done / total)) * cap) : (stillScanning ? 0.08 : 1.0);
+					maxUsbProgressRatio = Math.max(maxUsbProgressRatio, ratio);
+					intendedPercent = 0.06 + (0.64 * maxUsbProgressRatio);
+					if (usbStatusText != null)
+					{
+						usbStatusText.text = (total > 0)
+							? 'Cargando recursos de la cancion desde USB: $modLabel ($done / $total)...'
+							: 'Preparando recursos de la cancion: $modLabel...';
+					}
+				}
+				else
+				{
+					pendingUsbSongSync = false;
+					maxUsbProgressRatio = 1.0;
+					if (usbStatusText != null)
+						usbStatusText.text = 'Cargando recursos de la cancion...';
+					Paths.finalizeModRamCache();
+					runPrepareToSongInternal();
+					intendedPercent = 0.72;
+				}
+			}
+			else
+			{
+				if (!finishedLoading && checkLoaded())
+				{
+					if(stateChangeDelay <= 0)
+					{
+						transitioning = true;
+						onLoad();
+						return;
+					}
+					else stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
+				}
+				else if (!finishedLoading)
+				{
+					pumpPendingBitmapsToGPU(2);
+				}
+				final rawLoadPct:Float = (!initialThreadCompleted && loadMax <= 0) ? 0.0 : ((loadMax > 0) ? (loaded / loadMax) : 1.0);
+				intendedPercent = hadUsbSongSyncThisLoad ? (0.70 + 0.30 * rawLoadPct) : rawLoadPct;
+			}
+			#else
 			if (!finishedLoading && checkLoaded())
 			{
 				if(stateChangeDelay <= 0)
@@ -204,6 +276,7 @@ class LoadingState extends MusicBeatState
 				else stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
 			}
 			intendedPercent = loaded / loadMax;
+			#end
 		}
 
 		if (curPercent != intendedPercent)
@@ -328,6 +401,11 @@ class LoadingState extends MusicBeatState
 		loadMax = 0;
 		initialThreadCompleted = true;
 		isIntrusive = false;
+		#if winrt
+		pendingUsbSongSync = false;
+		hadUsbSongSyncThisLoad = false;
+		maxUsbProgressRatio = 0;
+		#end
 
 		FlxTransitionableState.skipNextTransIn = true;
 		if (threadPool != null) threadPool.shutdown(); // kill all workers safely
@@ -335,8 +413,51 @@ class LoadingState extends MusicBeatState
 		mutex = null;
 	}
 
+	#if winrt
+	static function pumpPendingBitmapsToGPU(maxPerFrame:Int = 2):Bool
+	{
+		if (mutex == null)
+			return false;
+
+		var batch:Array<{origKey:String, bmp:BitmapData}> = [];
+		mutex.acquire();
+		for (key => bitmap in requestedBitmaps)
+		{
+			var origKey:String = originalBitmapKeys.get(key);
+			requestedBitmaps.remove(key);
+			originalBitmapKeys.remove(key);
+			batch.push({origKey: origKey, bmp: bitmap});
+			if (batch.length >= maxPerFrame)
+				break;
+		}
+		var hasMore:Bool = false;
+		for (_ in requestedBitmaps.keys())
+		{
+			hasMore = true;
+			break;
+		}
+		mutex.release();
+
+		for (item in batch)
+		{
+			if (item.bmp != null && item.origKey != null && Paths.cacheBitmap(item.origKey, item.bmp) != null) {}
+			else trace('failed to cache image ${item.origKey}');
+		}
+		return hasMore;
+	}
+	#end
+
 	public static function checkLoaded():Bool
 	{
+		#if winrt
+		if (pendingUsbSongSync)
+			return false;
+		if (loaded < loadMax || !initialThreadCompleted)
+			return false;
+		if (pumpPendingBitmapsToGPU(isIntrusive ? 2 : 9999))
+			return false;
+		return true;
+		#else
 		for (key => bitmap in requestedBitmaps)
 		{
 			if (bitmap != null && Paths.cacheBitmap(originalBitmapKeys.get(key), bitmap) != null) {} //trace('finished preloading image $key');
@@ -346,6 +467,7 @@ class LoadingState extends MusicBeatState
 		originalBitmapKeys.clear();
 		// trace('we checked if loaded');
 		return (loaded >= loadMax && initialThreadCompleted);
+		#end
 	}
 
 	public static function loadNextDirectory()
@@ -365,6 +487,26 @@ class LoadingState extends MusicBeatState
 	{
 		#if !SHOW_LOADING_SCREEN
 		intrusive = false;
+		#end
+
+		#if winrt
+		if (!pendingUsbSongSync && PlayState.SONG != null && Std.isOfType(target, PlayState))
+		{
+			var targets = collectActiveModsAndSongs();
+			if (StorageUtil.needsSongModSync(targets.mods, targets.songs))
+			{
+				var songAssets:Array<String> = SongAssetResolver.buildSongAssetTargets();
+				pendingUsbSongSync = true;
+				hadUsbSongSyncThisLoad = true;
+				maxUsbProgressRatio = 0;
+				initialThreadCompleted = false;
+				loaded = 0;
+				loadMax = 100;
+				StorageUtil.startSongModSync(targets.mods, targets.songs, songAssets);
+			}
+		}
+		if (pendingUsbSongSync)
+			intrusive = true;
 		#end
 
 		LoadingState.isIntrusive = intrusive;
@@ -402,17 +544,53 @@ class LoadingState extends MusicBeatState
 
 	static var initialThreadCompleted:Bool = true;
 	static var dontPreloadDefaultVoices:Bool = false;
+	static var charPrepMutex:Mutex = null;
 	static function _startPool()
 	{
 		if (threadPool != null) return;
 		#if MULTITHREADED_LOADING
+		#if winrt
+		var threadCount:Int = Std.int(Math.min(6, Math.max(2, CoolUtil.getCPUThreadsCount() - 2)));
+		#else
 		// Due to the Main thread and Discord thread, we decrease it by 2.
 		var threadCount:Int = Std.int(Math.max(1, CoolUtil.getCPUThreadsCount() - #if DISCORD_ALLOWED 2 #else 1 #end));
+		#end
 		#else
 		var threadCount:Int = 1;
 		#end
 		threadPool = new FixedThreadPool(threadCount);
 	}
+
+	#if winrt
+	static function collectActiveModsAndSongs():{mods:Array<String>, songs:Array<String>}
+	{
+		var modsToSync:Array<String> = [];
+		if (Mods.currentModDirectory != null && Mods.currentModDirectory.trim().length > 0)
+			modsToSync.push(Mods.currentModDirectory.trim());
+		for (gm in Mods.getGlobalMods())
+			if (gm != null && gm.trim().length > 0 && !modsToSync.contains(gm.trim()))
+				modsToSync.push(gm.trim());
+
+		var songsToSync:Array<String> = [];
+		inline function addSongCandidate(raw:String):Void
+		{
+			if (raw == null) return;
+			var trimmed:String = raw.trim();
+			if (trimmed.length == 0) return;
+			var formatted:String = Paths.formatToSongPath(trimmed);
+			if (formatted.length > 0 && !songsToSync.contains(formatted))
+				songsToSync.push(formatted);
+			var lower:String = trimmed.toLowerCase();
+			if (lower.length > 0 && !songsToSync.contains(lower))
+				songsToSync.push(lower);
+		}
+		addSongCandidate(Song.loadedSongName);
+		if (PlayState.SONG != null)
+			addSongCandidate(PlayState.SONG.song);
+
+		return {mods: modsToSync, songs: songsToSync};
+	}
+	#end
 
 	public static function prepareToSong()
 	{
@@ -426,6 +604,44 @@ class LoadingState extends MusicBeatState
 			loadMax = 0;
 			initialThreadCompleted = true;
 			isIntrusive = false;
+			#if winrt
+			pendingUsbSongSync = false;
+			hadUsbSongSyncThisLoad = false;
+			#end
+			return;
+		}
+
+		#if winrt
+		var targets = collectActiveModsAndSongs();
+		if (StorageUtil.needsSongModSync(targets.mods, targets.songs))
+		{
+			var songAssets:Array<String> = SongAssetResolver.buildSongAssetTargets();
+			imagesToPrepare = [];
+			soundsToPrepare = [];
+			musicToPrepare = [];
+			songsToPrepare = [];
+			loaded = 0;
+			loadMax = 100;
+			initialThreadCompleted = false;
+			pendingUsbSongSync = true;
+			hadUsbSongSyncThisLoad = true;
+			maxUsbProgressRatio = 0;
+			StorageUtil.startSongModSync(targets.mods, targets.songs, songAssets);
+			return;
+		}
+		pendingUsbSongSync = false;
+		hadUsbSongSyncThisLoad = false;
+		maxUsbProgressRatio = 0;
+		#end
+
+		runPrepareToSongInternal();
+	}
+
+	static function runPrepareToSongInternal()
+	{
+		if(PlayState.SONG == null)
+		{
+			initialThreadCompleted = true;
 			return;
 		}
 
@@ -437,6 +653,7 @@ class LoadingState extends MusicBeatState
 
 		initialThreadCompleted = false;
 		var prepMutex:Mutex = new Mutex();
+		charPrepMutex = prepMutex;
 		var threadsCompleted:Int = 0;
 		var threadsMax:Int = 0;
 		function completedThread()
@@ -478,8 +695,9 @@ class LoadingState extends MusicBeatState
 
 				#if MODS_ALLOWED
 				var moddyFile:String = Paths.modsJson('$folder/preload');
-				if (FileSystem.exists(moddyFile)) json = Json.parse(File.getContent(moddyFile));
-				else json = Json.parse(File.getContent(path));
+				if (Paths.fastModOrDiskExists(moddyFile)) json = Json.parse(Paths.getCachedText(moddyFile));
+				else if (Paths.fastModOrDiskExists(path)) json = Json.parse(Paths.getCachedText(path));
+				else if (OpenFlAssets.exists(path, TEXT)) json = Json.parse(Assets.getText(path));
 				#else
 				json = Json.parse(Assets.getText(path));
 				#end
@@ -551,6 +769,35 @@ class LoadingState extends MusicBeatState
 				prepare(imgs, snds, mscs);
 			}
 
+			#if winrt
+			// Preload HUD, countdown, rating & combo popups, and miss/hit SFX during LoadingState
+			var isPixelUI:Bool = (stageData != null && stageData.isPixelStage);
+			var hudImgs:Array<String> = ['healthBar', 'timeBar'];
+			var hudSnds:Array<String> = ['missnote1', 'missnote2', 'missnote3'];
+			if (ClientPrefs.data != null && ClientPrefs.data.hitsoundVolume > 0)
+				hudSnds.push('hitsound');
+
+			if (isPixelUI)
+			{
+				for (pImg in ['ready', 'set', 'date', 'sick', 'good', 'bad', 'shit', 'combo'])
+					hudImgs.push('pixelUI/$pImg-pixel');
+				for (n in 0...10)
+					hudImgs.push('pixelUI/num$n-pixel');
+				for (pSnd in ['intro3-pixel', 'intro2-pixel', 'intro1-pixel', 'introGo-pixel'])
+					hudSnds.push(pSnd);
+			}
+			else
+			{
+				for (nImg in ['ready', 'set', 'go', 'sick', 'good', 'bad', 'shit', 'combo'])
+					hudImgs.push(nImg);
+				for (n in 0...10)
+					hudImgs.push('num$n');
+				for (nSnd in ['intro3', 'intro2', 'intro1', 'introGo'])
+					hudSnds.push(nSnd);
+			}
+			prepare(hudImgs, hudSnds, null);
+			#end
+
 			var pauseSong:String = Paths.formatToSongPath(ClientPrefs.data.pauseMusic);
 			if (pauseSong != null && pauseSong.length > 0 && pauseSong != 'none' && !musicToPrepare.contains(pauseSong))
 				musicToPrepare.push(pauseSong);
@@ -577,7 +824,7 @@ class LoadingState extends MusicBeatState
 			}
 
 			var loadP2:Bool = (player2 != player1);
-			var loadGF:Bool = (!stageData.hide_girlfriend && gfVersion != player2 && gfVersion != player1);
+			var loadGF:Bool = ((stageData == null || !stageData.hide_girlfriend) && gfVersion != player2 && gfVersion != player1);
 			if (loadP2) threadsMax++;
 			if (loadGF) threadsMax++;
 
@@ -707,9 +954,9 @@ class LoadingState extends MusicBeatState
 			catch(e:Dynamic) {
 				trace('ERROR! fail on preloading $traceData: $e');
 			}
-			// mutex.acquire();
+			mutex.acquire();
 			loaded++;
-			// mutex.release();
+			mutex.release();
 		});
 	}
 
@@ -719,7 +966,7 @@ class LoadingState extends MusicBeatState
 		{
 			var path:String = Paths.getPath('characters/$char.json', TEXT);
 			#if MODS_ALLOWED
-			var rawChar:String = FileSystem.exists(path) ? File.getContent(path) : Assets.getText(path);
+			var rawChar:String = Paths.fastModOrDiskExists(path) ? Paths.getCachedText(path) : Assets.getText(path);
 			var character:Dynamic = Json.parse(rawChar);
 			#else
 			var character:Dynamic = Json.parse(Assets.getText(path));
@@ -730,16 +977,17 @@ class LoadingState extends MusicBeatState
 			img = img.trim();
 			#if flxanimate
 			var animToFind:String = Paths.getPath('images/$img/Animation.json', TEXT);
-			if (#if MODS_ALLOWED FileSystem.exists(animToFind) || #end Assets.exists(animToFind))
+			if (#if MODS_ALLOWED Paths.fastModOrDiskExists(animToFind) || #end Assets.exists(animToFind))
 				isAnimateAtlas = true;
 			#end
 
+			var foundImgs:Array<String> = [];
 			if(!isAnimateAtlas)
 			{
 				var split:Array<String> = img.split(',');
 				for (file in split)
 				{
-					imagesToPrepare.push(file.trim());
+					foundImgs.push(file.trim());
 				}
 			}
 			#if flxanimate
@@ -753,18 +1001,26 @@ class LoadingState extends MusicBeatState
 					if(Paths.fileExists('images/$img/spritemap$st.png', IMAGE))
 					{
 						//trace('found Sprite PNG');
-						imagesToPrepare.push('$img/spritemap$st');
+						foundImgs.push('$img/spritemap$st');
 						break;
 					}
 				}
 			}
 			#end
 	
+			var customVocal:String = null;
 			if (prefixVocals != null && character.vocals_file != null && character.vocals_file.length > 0)
 			{
-				songsToPrepare.push(prefixVocals + "-" + character.vocals_file);
+				customVocal = prefixVocals + "-" + character.vocals_file;
 				if(char == PlayState.SONG.player1) dontPreloadDefaultVoices = true;
 			}
+
+			if (charPrepMutex != null) charPrepMutex.acquire();
+			for (fi in foundImgs)
+				imagesToPrepare.push(fi);
+			if (customVocal != null)
+				songsToPrepare.push(customVocal);
+			if (charPrepMutex != null) charPrepMutex.release();
 		}
 		catch(e:haxe.Exception)
 		{
@@ -777,10 +1033,14 @@ class LoadingState extends MusicBeatState
 	{
 		var file:String = Paths.getPath(Language.getFileTranslation(key) + '.${Paths.SOUND_EXT}', SOUND, path, modsAllowed);
 
+		mutex.acquire();
+		var alreadyCached:Bool = Paths.currentTrackedSounds.exists(file);
+		mutex.release();
+
 		//trace('precaching sound: $file');
-		if(!Paths.currentTrackedSounds.exists(file))
+		if(!alreadyCached)
 		{
-			var hasSysFile:Bool = #if sys FileSystem.exists(file) #else false #end;
+			var hasSysFile:Bool = #if sys Paths.fastModOrDiskExists(file) #else false #end;
 			if (hasSysFile || OpenFlAssets.exists(file, SOUND))
 			{
 				var sound:Sound = #if sys hasSysFile ? Sound.fromFile(file) : OpenFlAssets.getSound(file, false) #else OpenFlAssets.getSound(file, false) #end;
@@ -797,12 +1057,13 @@ class LoadingState extends MusicBeatState
 		}
 		mutex.acquire();
 		Paths.localTrackedAssets.push(file);
+		var tracked:Sound = Paths.currentTrackedSounds.get(file);
 		mutex.release();
 
-		return Paths.currentTrackedSounds.get(file);
+		return tracked;
 	}
 
-	// thread safe sound loader
+	// thread safe graphic loader
 	static function preloadGraphic(key:String):Null<BitmapData>
 	{
 		try {
@@ -810,10 +1071,14 @@ class LoadingState extends MusicBeatState
 			#if TRANSLATIONS_ALLOWED requestKey = Language.getFileTranslation(requestKey); #end
 			if(requestKey.lastIndexOf('.') < 0) requestKey += '.png';
 
-			if (!Paths.currentTrackedAssets.exists(requestKey))
+			mutex.acquire();
+			var existingGraphic:FlxGraphic = Paths.currentTrackedAssets.get(requestKey);
+			mutex.release();
+
+			if (existingGraphic == null)
 			{
 				var file:String = Paths.getPath(requestKey, IMAGE);
-				var hasSysFile:Bool = #if sys FileSystem.exists(file) #else false #end;
+				var hasSysFile:Bool = #if sys Paths.fastModOrDiskExists(file) #else false #end;
 				if (hasSysFile || OpenFlAssets.exists(file, IMAGE))
 				{
 					#if sys
@@ -830,8 +1095,10 @@ class LoadingState extends MusicBeatState
 				}
 				else trace('no such image $key exists');
 			}
-
-			return Paths.currentTrackedAssets.get(requestKey).bitmap;
+			else
+			{
+				return existingGraphic.bitmap;
+			}
 		}
 		catch(e:haxe.Exception)
 		{
