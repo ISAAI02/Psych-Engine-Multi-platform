@@ -1801,11 +1801,15 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 						var p1:String = '$pathNoExt.$ext';
 						var p2:String = modFolder + '$fileName.$ext';
 						trace(p1, p2);
-						if(FileSystem.exists(p1))
+						if(Paths.fastExists(p1))
+						{
 							File.saveBytes(p2, File.getBytes(p1));
+							Paths.noteModPathChanged(p2, true, false);
+						}
 					}
 
 					FileSystem.createDirectory(modFolder);
+					Paths.noteModPathChanged(modFolder, true, true);
 					saveFile('png');
 					saveFile('xml');
 					saveFile('txt');

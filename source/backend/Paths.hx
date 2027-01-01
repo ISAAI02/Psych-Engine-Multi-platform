@@ -39,7 +39,7 @@ class Paths
 
 	public static var dumpExclusions:Array<String> = ['assets/shared/music/freakyMenu.$SOUND_EXT' #if mobile , 'assets/shared/mobile/touchpad/bg.png' #end];
 	// haya I love you for the base cache dump I took to the max
-	public static function clearUnusedMemory()
+	public static function clearUnusedMemory(majorGc:Bool = false)
 	{
 		// clear non local assets in the tracked assets list
 		for (key in currentTrackedAssets.keys())
@@ -715,4 +715,46 @@ class Paths
 		}
 		return dirs;
 	}
+
+	#if !winrt
+	inline static public function fastExists(path:String):Bool
+	{
+		#if sys
+		return FileSystem.exists(path);
+		#else
+		return OpenFlAssets.exists(path);
+		#end
+	}
+
+	inline static public function fastModOrDiskExists(path:String):Bool
+	{
+		#if sys
+		return FileSystem.exists(path);
+		#else
+		return OpenFlAssets.exists(path);
+		#end
+	}
+
+	inline static public function fastIsDirectory(path:String):Bool
+	{
+		#if sys
+		return FileSystem.isDirectory(path);
+		#else
+		return false;
+		#end
+	}
+
+	inline static public function getCachedText(path:String):String
+	{
+		#if sys
+		return File.getContent(path);
+		#else
+		return OpenFlAssets.getText(path);
+		#end
+	}
+
+	inline static public function noteModPathChanged(path:String, existsNow:Bool, isDir:Bool):Void {}
+	inline static public function preindexActiveModVideos():Void {}
+	inline static public function prewarmTrackedTexturesOnGPU():Void {}
+	#end
 }

@@ -40,12 +40,29 @@ class ErrorHandledShader extends FlxShader implements IErrorHandler
 		var errMsg:String = "";
 		var dateNow:String = Date.now().toString().replace(" ", "_").replace(":", "'");
 
+		#if winrt
+		var logDir:String = StorageUtil.getStorageDirectory() + 'logs/';
+		try
+		{
+			if (!FileSystem.exists(logDir))
+				FileSystem.createDirectory(logDir);
+
+			var crashLogPath:String = '${logDir}shader_${shaderName}_${dateNow}.txt';
+			File.saveContent(crashLogPath, error);
+			Application.current.window.alert('Error log saved at: $crashLogPath', alertTitle);
+		}
+		catch (e:Dynamic)
+		{
+			trace('Failed to write shader crash log: $e');
+		}
+		#else
 		if (!FileSystem.exists('./logs/'))
 			FileSystem.createDirectory('./logs/');
 
 		var crashLogPath:String = './logs/shader_${shaderName}_${dateNow}.txt';
 		File.saveContent(crashLogPath, error);
 		Application.current.window.alert('Error log saved at: $crashLogPath', alertTitle);
+		#end
 		#else
 		Application.current.window.alert('Error logs aren\'t created on debug builds, check the trace log instead.', alertTitle);
 		#end

@@ -92,9 +92,20 @@ class HScript extends Iris
 		{
 			this.origin = filePath;
 			#if MODS_ALLOWED
+			#if winrt
+			var normFile:String = filePath.replace('\\', '/');
+			var modsRoot:String = Paths.mods().replace('\\', '/');
+			if (normFile.startsWith(modsRoot))
+			{
+				var relParts:Array<String> = normFile.substr(modsRoot.length).split('/');
+				if (relParts.length > 0 && (Mods.currentModDirectory == relParts[0] || Mods.getGlobalMods().contains(relParts[0])))
+					this.modFolder = relParts[0];
+			}
+			#else
 			var myFolder:Array<String> = filePath.split('/');
 			if(myFolder[0] + '/' == Paths.mods() && (Mods.currentModDirectory == myFolder[1] || Mods.getGlobalMods().contains(myFolder[1]))) //is inside mods folder
 				this.modFolder = myFolder[1];
+			#end
 			#end
 		}
 		var scriptThing:String = file;
@@ -103,7 +114,7 @@ class HScript extends Iris
 		{
 			var f:String = file.replace('\\', '/');
 			if(f.contains('/') && !f.contains('\n')) {
-				scriptThing = File.getContent(f);
+				scriptThing = Paths.getCachedText(f);
 				scriptName = f;
 			}
 		}
@@ -146,7 +157,7 @@ class HScript extends Iris
 		set('Type', Type);
 		#if sys
 		set('File', File);
-		set('FileSystem', FileSystem);
+		set('FileSystem', #if winrt CustomFileSystem #else FileSystem #end);
 		#end
 		set('FlxG', flixel.FlxG);
 		set('FlxMath', flixel.math.FlxMath);
@@ -181,6 +192,14 @@ class HScript extends Iris
 		set('StringTools', StringTools);
 		#if flxanimate
 		set('FlxAnimate', FlxAnimate);
+		#end
+		#if (VIDEOS_ALLOWED && winrt)
+		set('VideoSprite', objects.VideoSprite);
+		#if hxvlc
+		set('FlxVideoSprite', hxvlc.flixel.FlxVideoSprite);
+		set('FlxVideo', hxvlc.flixel.FlxVideo);
+		set('Video', hxvlc.openfl.Video);
+		#end
 		#end
 		#if funkin_modchart
 		set('ModchartManager', modchart.Manager);
@@ -329,7 +348,15 @@ class HScript extends Iris
 				if(libPackage.length > 0)
 					str = libPackage + '.';
 
+				#if (sys && winrt)
+				var resolved:Dynamic = Type.resolveClass(str + libName);
+				var fsClass:Dynamic = sys.FileSystem;
+				if (resolved == fsClass)
+					resolved = CustomFileSystem;
+				set(libName, resolved);
+				#else
 				set(libName, Type.resolveClass(str + libName));
+				#end
 			}
 			catch (e:IrisError) {
 				Iris.error(Printer.errorToString(e, false), this.interp.posInfos());
@@ -440,6 +467,13 @@ class HScript extends Iris
 				ClientPrefs.data.hapticsIntensity = FlxMath.bound(intensity, 0.0, 1.0);
 		});
 		set('getHapticsIntensity', () -> ClientPrefs.data.hapticsIntensity);
+		#if winrt
+		set('setGripVibrationIntensity', function(?intensity:Null<Float>) {
+			if (intensity != null)
+				ClientPrefs.data.gripVibrationIntensity = FlxMath.bound(intensity, 0.0, 1.0);
+		});
+		set('getGripVibrationIntensity', () -> ClientPrefs.data.gripVibrationIntensity);
+		#end
 
 		set('buildTarget', LuaUtils.getBuildTarget());
 		set('customSubstate', CustomSubstate.instance);
@@ -510,7 +544,14 @@ class HScript extends Iris
 
 			try {
 				if (c != null)
+				{
+					#if (sys && winrt)
+					var fsClass:Dynamic = sys.FileSystem;
+					if (c == fsClass)
+						c = CustomFileSystem;
+					#end
 					funk.hscript.set(libName, c);
+				}
 			}
 			catch (e:IrisError) {
 				Iris.error(Printer.errorToString(e, false), pos);
@@ -628,6 +669,49 @@ class CustomFlxColor {
 		return cast FlxColor.fromString(str);
 }
 
+#if (sys && winrt)
+class CustomFileSystem {
+	public static function exists(path:String):Bool
+		return Paths.fastExists(path);
+
+	public static function isDirectory(path:String):Bool
+		return Paths.fastIsDirectory(path);
+
+	public static function readDirectory(path:String):Array<String>
+		return Paths.readDirectory(path);
+
+	public static function stat(path:String):sys.FileStat
+		return sys.FileSystem.stat(path);
+
+	public static function fullPath(relPath:String):String
+		return sys.FileSystem.fullPath(relPath);
+
+	public static function absolutePath(relPath:String):String
+		return sys.FileSystem.absolutePath(relPath);
+
+	public static function createDirectory(path:String):Void {
+		sys.FileSystem.createDirectory(path);
+		Paths.noteModPathChanged(path, true, true);
+	}
+
+	public static function deleteFile(path:String):Void {
+		sys.FileSystem.deleteFile(path);
+		Paths.noteModPathChanged(path, false, false);
+	}
+
+	public static function deleteDirectory(path:String):Void {
+		sys.FileSystem.deleteDirectory(path);
+		Paths.noteModPathChanged(path, false, true);
+	}
+
+	public static function rename(path:String, newPath:String):Void {
+		sys.FileSystem.rename(path, newPath);
+		Paths.noteModPathChanged(path, false, false);
+		Paths.noteModPathChanged(newPath, true, false);
+	}
+}
+#end
+
 class CustomInterp extends crowplexus.hscript.Interp
 {
 	public var parentInstance(default, set):Dynamic = [];
@@ -649,7 +733,22 @@ class CustomInterp extends crowplexus.hscript.Interp
 		super();
 	}
 
+	#if (sys && winrt)
+	inline function unwrapSystemAlias(v:Dynamic):Dynamic {
+		var fsClass:Dynamic = sys.FileSystem;
+		if (v == fsClass) return CustomFileSystem;
+		return v;
+	}
+
+	override function get(o:Dynamic, f:String):Dynamic {
+		return unwrapSystemAlias(super.get(unwrapSystemAlias(o), f));
+	}
+	#end
+
 	override function fcall(o:Dynamic, funcToRun:String, args:Array<Dynamic>):Dynamic {
+		#if (sys && winrt)
+		o = unwrapSystemAlias(o);
+		#end
 		#if (flixel >= "6.0.0")
 		if (funcToRun == 'setFilters' && Std.isOfType(o, flixel.FlxCamera)) {
 			cast(o, flixel.FlxCamera).filters = (args != null && args.length > 0) ? args[0] : [];
@@ -689,22 +788,22 @@ class CustomInterp extends crowplexus.hscript.Interp
 	override function resolve(id: String): Dynamic {
 		if (locals.exists(id)) {
 			var l = locals.get(id);
-			return l.r;
+			return #if (sys && winrt) unwrapSystemAlias(l.r) #else l.r #end;
 		}
 
 		if (variables.exists(id)) {
 			var v = variables.get(id);
-			return v;
+			return #if (sys && winrt) unwrapSystemAlias(v) #else v #end;
 		}
 
 		if (imports.exists(id)) {
 			var v = imports.get(id);
-			return v;
+			return #if (sys && winrt) unwrapSystemAlias(v) #else v #end;
 		}
 
 		if(parentInstance != null && _instanceFields.contains(id)) {
 			var v = Reflect.getProperty(parentInstance, id);
-			return v;
+			return #if (sys && winrt) unwrapSystemAlias(v) #else v #end;
 		}
 
 		error(EUnknownVariable(id));
