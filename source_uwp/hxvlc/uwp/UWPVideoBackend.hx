@@ -49,6 +49,7 @@ static volatile LONG g_replenishRunning = 0;
 static std::atomic<int> g_activeVideoCount{0};
 static bool g_isXboxConsole = false;
 static uint8_t g_studioToFullLut[256];
+static double g_qpcFreqInvMs = 0.0;
 
 // Async VideoSprite frame-freeze logger -> <USB>:/xbox/videosprite_perf.log (fallback LocalFolder)
 static INIT_ONCE g_logOnce = INIT_ONCE_STATIC_INIT;
@@ -197,6 +198,10 @@ static BOOL CALLBACK InitLocksCallback(PINIT_ONCE, PVOID, PVOID*)
 	InitializeCriticalSection(&g_d3dLock);
 	InitializeCriticalSection(&g_mapLock);
 	InitializeCriticalSection(&g_poolLock);
+	LARGE_INTEGER qpcFreq = {};
+	if (QueryPerformanceFrequency(&qpcFreq) && qpcFreq.QuadPart > 0) {
+		g_qpcFreqInvMs = 1000.0 / (double)qpcFreq.QuadPart;
+	}
 	for (int i = 0; i < 256; ++i) {
 		int v = ((i - 16) * 255 + 109) / 219;
 		if (v < 0) v = 0;
@@ -218,6 +223,19 @@ static BOOL CALLBACK InitLocksCallback(PINIT_ONCE, PVOID, PVOID*)
 static void EnsureLocks()
 {
 	InitOnceExecuteOnce(&g_lockOnce, InitLocksCallback, nullptr, nullptr);
+}
+
+static inline double QpcNowMs()
+{
+	if (g_qpcFreqInvMs == 0.0) {
+		EnsureLocks();
+	}
+	if (g_qpcFreqInvMs > 0.0) {
+		LARGE_INTEGER ctr = {};
+		QueryPerformanceCounter(&ctr);
+		return (double)ctr.QuadPart * g_qpcFreqInvMs;
+	}
+	return (double)GetTickCount64();
 }
 
 static BOOL CALLBACK InitD3DCallback(PINIT_ONCE, PVOID, PVOID*)
@@ -405,6 +423,11 @@ struct PlayerSlot {
 	int stageLatestWritten = -1;
 	uint64_t stageWriteSeq = 0;
 	uint64_t stageMappedSeq = 0;
+	uint64_t stageSlotSeq[3] = { 0, 0, 0 };
+	double stageSlotQpcMs[3] = { 0.0, 0.0, 0.0 };
+	double lastEventQpcMs = 0.0;
+	double lastCallbackQpcMs = 0.0;
+	uint64_t lastUniqueHash = 0;
 	std::deque<PlayerCmd> cmdQueue;
 
 	Windows::Foundation::EventRegistrationToken tokOpened{};
@@ -462,14 +485,16 @@ struct PlayerSlot {
 	ULONGLONG loadStartTick = 0;
 	ULONGLONG openTick = 0;
 	std::atomic<bool> gotFirstFrame{false};
-	std::atomic<ULONGLONG> lastCallbackTick{0};
 	std::atomic<ULONGLONG> lastPullTick{0};
 	std::atomic<ULONGLONG> lastPullGapLogTick{0};
-	std::atomic<uint32_t> hbFrameCount{0};
+	std::atomic<uint32_t> hbEventFrames{0};
+	std::atomic<uint32_t> hbPollFrames{0};
+	std::atomic<uint32_t> hbUniqueFrames{0};
 	std::atomic<uint32_t> hbPullCount{0};
+	std::atomic<uint32_t> hbMapBusy{0};
 	std::atomic<uint32_t> hbCopyMiss{0};
 	std::atomic<uint32_t> hbMapMiss{0};
-	std::atomic<uint32_t> hbMaxGapMs{0};
+	std::atomic<uint32_t> hbMaxGapTenths{0};
 	std::atomic<ULONGLONG> hbStartTick{0};
 
 	PlayerSlot() {
@@ -549,6 +574,10 @@ struct PlayerSlot {
 		stageLatestWritten = -1;
 		stageWriteSeq = 0;
 		stageMappedSeq = 0;
+		for (int si = 0; si < 3; ++si) {
+			stageSlotSeq[si] = 0;
+			stageSlotQpcMs[si] = 0.0;
+		}
 
 		D3D11_TEXTURE2D_DESC desc = {};
 		desc.Width = w;
@@ -604,7 +633,7 @@ struct PlayerSlot {
 		return true;
 	}
 
-	bool CopyVideoFrameToStage(Windows::Media::Playback::MediaPlayer^ mpArg) {
+	bool CopyVideoFrameToStage(Windows::Media::Playback::MediaPlayer^ mpArg, bool isFallbackPoll = false) {
 		Windows::Media::Playback::MediaPlayer^ mp = mpArg;
 		Windows::Graphics::DirectX::Direct3D11::IDirect3DSurface^ surf = nullptr;
 		Microsoft::WRL::ComPtr<ID3D11Texture2D> gpu;
@@ -645,14 +674,23 @@ struct PlayerSlot {
 			}
 		} catch (...) {}
 
-		writeIdx = 0;
+		writeIdx = -1;
 		for (int i = 0; i < 3; ++i) {
-			if (i != stageReading && i != stageLatestWritten) {
+			if (i != stageReading && i != stageLatestWritten && stageSlotSeq[i] <= stageMappedSeq) {
 				writeIdx = i;
 				break;
 			}
 		}
-		if (writeIdx == stageReading) {
+		if (writeIdx < 0) {
+			uint64_t oldestSeq = UINT64_MAX;
+			for (int i = 0; i < 3; ++i) {
+				if (i != stageReading && i != stageLatestWritten && stageSlotSeq[i] < oldestSeq) {
+					oldestSeq = stageSlotSeq[i];
+					writeIdx = i;
+				}
+			}
+		}
+		if (writeIdx < 0) {
 			writeIdx = (stageReading == 0) ? 1 : 0;
 		}
 		int gIdx = gpuWriteIdx;
@@ -660,6 +698,9 @@ struct PlayerSlot {
 		surf = winrtSurface[gIdx];
 		gpu = gpuTex[gIdx];
 		stWrite = stageTex[writeIdx];
+		const double prevCbQpc = lastCallbackQpcMs;
+		const double tCopyStartQpc = QpcNowMs();
+		lastCallbackQpcMs = tCopyStartQpc;
 		LeaveCriticalSection(&cs);
 
 		if (surf == nullptr || !gpu || !stWrite) {
@@ -668,10 +709,8 @@ struct PlayerSlot {
 
 		bool copyOk = false;
 		bool mfCopied = false;
-		ULONGLONG tCopyStart = GetTickCount64();
-		ULONGLONG tAfterMf = tCopyStart;
-		ULONGLONG tAfterFlush = tCopyStart;
-		ULONGLONG prevCb = lastCallbackTick.exchange(tCopyStart, std::memory_order_relaxed);
+		double tAfterMfQpc = tCopyStartQpc;
+		double tAfterFlushQpc = tCopyStartQpc;
 		const int64_t posNow = cachedPosMsAtomic.load(std::memory_order_relaxed);
 
 		EnterCriticalSection(&gpuCopyLock);
@@ -680,7 +719,7 @@ struct PlayerSlot {
 				mp->CopyFrameToVideoSurface(surf);
 				mfCopied = true;
 			} catch (...) {}
-			tAfterMf = GetTickCount64();
+			tAfterMfQpc = QpcNowMs();
 			if (mfCopied) {
 				EnterCriticalSection(&g_d3dLock);
 				if (g_d3dContext) {
@@ -690,50 +729,67 @@ struct PlayerSlot {
 				}
 				LeaveCriticalSection(&g_d3dLock);
 			}
-			tAfterFlush = GetTickCount64();
+			tAfterFlushQpc = QpcNowMs();
 		}
 		LeaveCriticalSection(&gpuCopyLock);
 
-		const ULONGLONG mfMs = tAfterMf - tCopyStart;
-		const ULONGLONG flushMs = tAfterFlush - tAfterMf;
-		const ULONGLONG totalCopyMs = tAfterFlush - tCopyStart;
-		const ULONGLONG cbGap = (prevCb > 0 && tCopyStart > prevCb) ? (tCopyStart - prevCb) : 0;
+		const double mfMs = tAfterMfQpc - tCopyStartQpc;
+		const double flushMs = tAfterFlushQpc - tAfterMfQpc;
+		const double totalCopyMs = tAfterFlushQpc - tCopyStartQpc;
+		const double cbGapMs = (prevCbQpc > 0.0 && tCopyStartQpc > prevCbQpc) ? (tCopyStartQpc - prevCbQpc) : 0.0;
 
 		if (!copyOk) {
 			hbCopyMiss.fetch_add(1, std::memory_order_relaxed);
 			char lbuf[160] = {};
-			snprintf(lbuf, sizeof(lbuf), "COPY_FAIL mfOk=%d mfMs=%llu flushMs=%llu pos=%lldms",
-				mfCopied ? 1 : 0, (unsigned long long)mfMs, (unsigned long long)flushMs, (long long)posNow);
+			snprintf(lbuf, sizeof(lbuf), "COPY_FAIL mfOk=%d mf=%.2fms flush=%.2fms pos=%lldms",
+				mfCopied ? 1 : 0, mfMs, flushMs, (long long)posNow);
 			VideoLogLine(logId, lbuf);
 		} else {
-			hbFrameCount.fetch_add(1, std::memory_order_relaxed);
-			if (cbGap > 0) {
-				uint32_t oldMax = hbMaxGapMs.load(std::memory_order_relaxed);
-				if ((uint32_t)cbGap > oldMax) hbMaxGapMs.store((uint32_t)cbGap, std::memory_order_relaxed);
+			if (isFallbackPoll) {
+				hbPollFrames.fetch_add(1, std::memory_order_relaxed);
+			} else {
+				hbEventFrames.fetch_add(1, std::memory_order_relaxed);
+			}
+			if (cbGapMs > 0.0) {
+				uint32_t gapTenths = (uint32_t)(cbGapMs * 10.0);
+				uint32_t oldMax = hbMaxGapTenths.load(std::memory_order_relaxed);
+				if (gapTenths > oldMax) hbMaxGapTenths.store(gapTenths, std::memory_order_relaxed);
 			}
 			if (!gotFirstFrame.exchange(true, std::memory_order_relaxed)) {
-				char lbuf[160] = {};
-				snprintf(lbuf, sizeof(lbuf), "FIRST_FRAME sinceOpen=%llums copyMs=%llu (mf=%llu flush=%llu) pos=%lldms",
-					(unsigned long long)(openTick > 0 ? tCopyStart - openTick : 0),
-					(unsigned long long)totalCopyMs, (unsigned long long)mfMs, (unsigned long long)flushMs, (long long)posNow);
+				char lbuf[176] = {};
+				snprintf(lbuf, sizeof(lbuf), "FIRST_FRAME sinceOpen=%llums copy=%.2fms (mf=%.2f flush=%.2f) pos=%lldms",
+					(unsigned long long)(openTick > 0 ? GetTickCount64() - openTick : 0),
+					totalCopyMs, mfMs, flushMs, (long long)posNow);
 				VideoLogLine(logId, lbuf);
-			} else if (cbGap >= 45ULL || totalCopyMs >= 12ULL) {
+			} else if (cbGapMs >= 45.0 || totalCopyMs >= 10.0) {
 				char lbuf[192] = {};
-				snprintf(lbuf, sizeof(lbuf), "FRAME_GAP gap=%llums copyMs=%llu (mf=%llu flush=%llu) pos=%lldms",
-					(unsigned long long)cbGap, (unsigned long long)totalCopyMs,
-					(unsigned long long)mfMs, (unsigned long long)flushMs, (long long)posNow);
+				snprintf(lbuf, sizeof(lbuf), "FRAME_GAP gap=%.1fms copy=%.2fms (mf=%.2f flush=%.2f) src=%s pos=%lldms",
+					cbGapMs, totalCopyMs, mfMs, flushMs, isFallbackPoll ? "poll" : "evt", (long long)posNow);
 				VideoLogLine(logId, lbuf);
 			}
 		}
 
 		if (copyOk) {
+			bool shouldSignal = false;
 			EnterCriticalSection(&cs);
 			if (!closing && stageTex[writeIdx].Get() == stWrite.Get()) {
-				stageLatestWritten = writeIdx;
 				stageWriteSeq++;
+				stageLatestWritten = writeIdx;
+				stageSlotSeq[writeIdx] = stageWriteSeq;
+				stageSlotQpcMs[writeIdx] = tAfterFlushQpc;
+				if (!isFallbackPoll) {
+					lastEventQpcMs = tAfterFlushQpc;
+				}
+				int unmappedCount = 0;
+				for (int si = 0; si < 3; ++si) {
+					if (stageTex[si] && stageSlotSeq[si] > stageMappedSeq) {
+						unmappedCount++;
+					}
+				}
+				shouldSignal = (unmappedCount >= 2);
 			}
 			LeaveCriticalSection(&cs);
-			if (frameEvent != nullptr) {
+			if (shouldSignal && frameEvent != nullptr) {
 				SetEvent(frameEvent);
 			}
 		}
@@ -746,14 +802,49 @@ struct PlayerSlot {
 		uint64_t seq = 0;
 		uint32_t capW = 0;
 		uint32_t capH = 0;
+		const double nowQpc = QpcNowMs();
 
 		EnterCriticalSection(&cs);
-		if (closing || stageLatestWritten < 0 || stageWriteSeq == stageMappedSeq) {
+		if (closing) {
 			LeaveCriticalSection(&cs);
 			return;
 		}
-		readIdx = stageLatestWritten;
-		seq = stageWriteSeq;
+		// True 1-frame-lagged triple-buffered staging:
+		// Prefer the newest unmapped slot that has aged >= 4 ms on the GPU so Map(DO_NOT_WAIT) succeeds on attempt 1.
+		int unmappedCount = 0;
+		int bestAgedIdx = -1;
+		uint64_t bestAgedSeq = 0;
+		int oldestIdx = -1;
+		uint64_t oldestSeq = UINT64_MAX;
+		int singleIdx = -1;
+		double singleAge = 0.0;
+		for (int i = 0; i < 3; ++i) {
+			if (!stageTex[i] || stageSlotSeq[i] <= stageMappedSeq) continue;
+			unmappedCount++;
+			double age = nowQpc - stageSlotQpcMs[i];
+			if (age >= 4.0 && stageSlotSeq[i] > bestAgedSeq) {
+				bestAgedSeq = stageSlotSeq[i];
+				bestAgedIdx = i;
+			}
+			if (stageSlotSeq[i] < oldestSeq) {
+				oldestSeq = stageSlotSeq[i];
+				oldestIdx = i;
+			}
+			singleIdx = i;
+			singleAge = age;
+		}
+		if (bestAgedIdx >= 0) {
+			readIdx = bestAgedIdx;
+		} else if (unmappedCount >= 2) {
+			readIdx = oldestIdx;
+		} else if (unmappedCount == 1 && singleAge >= 8.0) {
+			readIdx = singleIdx;
+		}
+		if (readIdx < 0) {
+			LeaveCriticalSection(&cs);
+			return;
+		}
+		seq = stageSlotSeq[readIdx];
 		stageReading = readIdx;
 		stRead = stageTex[readIdx];
 		capW = videoW;
@@ -774,32 +865,26 @@ struct PlayerSlot {
 
 		bool swapNow = wantSwapRB.load(std::memory_order_relaxed);
 		D3D11_MAPPED_SUBRESOURCE mapped = {};
-		bool isMapped = false;
-		ULONGLONG tMapStart = GetTickCount64();
-		int mapAttempts = 0;
-		for (int attempt = 0; attempt < 36; ++attempt) {
-			mapAttempts = attempt + 1;
-			if (closing) break;
-			HRESULT mapHr = E_FAIL;
-			EnterCriticalSection(&g_d3dLock);
-			if (g_d3dContext) {
-				mapHr = g_d3dContext->Map(stRead.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
-				if (SUCCEEDED(mapHr)) {
-					isMapped = true;
-				}
-			}
-			LeaveCriticalSection(&g_d3dLock);
-			if (isMapped || mapHr != DXGI_ERROR_WAS_STILL_DRAWING) break;
-			if (attempt < 32) {
-				YieldProcessor();
-				SwitchToThread();
-			} else {
-				Sleep(1);
-			}
+		const double tMapStartQpc = QpcNowMs();
+		HRESULT mapHr = E_FAIL;
+		EnterCriticalSection(&g_d3dLock);
+		if (g_d3dContext) {
+			mapHr = g_d3dContext->Map(stRead.Get(), 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
 		}
-		ULONGLONG tMapGot = GetTickCount64();
+		LeaveCriticalSection(&g_d3dLock);
+		const double tMapGotQpc = QpcNowMs();
 
+		if (mapHr == DXGI_ERROR_WAS_STILL_DRAWING) {
+			EnterCriticalSection(&cs);
+			stageReading = -1;
+			LeaveCriticalSection(&cs);
+			hbMapBusy.fetch_add(1, std::memory_order_relaxed);
+			return;
+		}
+
+		bool isMapped = SUCCEEDED(mapHr);
 		bool mappedOk = false;
+		uint64_t frameHash = 1469598103934665603ULL;
 		if (isMapped) {
 			if (!closing && mapped.pData != nullptr) {
 				const uint32_t rowBytes = capW * 4u;
@@ -867,6 +952,16 @@ struct PlayerSlot {
 						}
 					}
 				}
+				// Ultra-cheap 8-pixel fingerprint to prove whether pixels actually changed
+				const uint32_t* p32 = (const uint32_t*)dstBase;
+				const size_t totalPx = (size_t)capW * (size_t)capH;
+				if (totalPx >= 8) {
+					const size_t step = totalPx / 9;
+					for (size_t k = 1; k <= 8; ++k) {
+						frameHash ^= (uint64_t)p32[k * step];
+						frameHash *= 1099511628211ULL;
+					}
+				}
 				mappedOk = true;
 			}
 
@@ -877,32 +972,41 @@ struct PlayerSlot {
 			LeaveCriticalSection(&g_d3dLock);
 		}
 
+		bool isUnique = false;
 		EnterCriticalSection(&cs);
 		stageReading = -1;
 		if (mappedOk && !closing && stageTex[readIdx].Get() == stRead.Get()) {
 			stageMappedSeq = seq;
+			if (frameHash != lastUniqueHash) {
+				lastUniqueHash = frameHash;
+				isUnique = true;
+			}
 		} else {
 			mappedOk = false;
 		}
 		LeaveCriticalSection(&cs);
 
-		const ULONGLONG tMapEnd = GetTickCount64();
-		const ULONGLONG mapWaitMs = tMapGot - tMapStart;
-		const ULONGLONG swizzleMs = tMapEnd - tMapGot;
-		const ULONGLONG totalMapMs = tMapEnd - tMapStart;
+		const double tMapEndQpc = QpcNowMs();
+		const double mapWaitMs = tMapGotQpc - tMapStartQpc;
+		const double swizzleMs = tMapEndQpc - tMapGotQpc;
+		const double totalMapMs = tMapEndQpc - tMapStartQpc;
 		if (!mappedOk) {
 			hbMapMiss.fetch_add(1, std::memory_order_relaxed);
 			char lbuf[160] = {};
-			snprintf(lbuf, sizeof(lbuf), "MAP_MISS attempts=%d waitMs=%llu totalMs=%llu pos=%lldms",
-				mapAttempts, (unsigned long long)mapWaitMs, (unsigned long long)totalMapMs,
+			snprintf(lbuf, sizeof(lbuf), "MAP_ERR hr=0x%08lX total=%.2fms pos=%lldms",
+				(unsigned long)mapHr, totalMapMs,
 				(long long)cachedPosMsAtomic.load(std::memory_order_relaxed));
 			VideoLogLine(logId, lbuf);
-		} else if (mapAttempts > 4 || totalMapMs >= 12ULL) {
-			char lbuf[160] = {};
-			snprintf(lbuf, sizeof(lbuf), "MAP_SLOW attempts=%d waitMs=%llu swizzleMs=%llu totalMs=%llu %ux%u",
-				mapAttempts, (unsigned long long)mapWaitMs, (unsigned long long)swizzleMs,
-				(unsigned long long)totalMapMs, capW, capH);
-			VideoLogLine(logId, lbuf);
+		} else {
+			if (isUnique) {
+				hbUniqueFrames.fetch_add(1, std::memory_order_relaxed);
+			}
+			if (totalMapMs >= 8.0) {
+				char lbuf[160] = {};
+				snprintf(lbuf, sizeof(lbuf), "MAP_SLOW map=%.2fms swizzle=%.2fms total=%.2fms %ux%u",
+					mapWaitMs, swizzleMs, totalMapMs, capW, capH);
+				VideoLogLine(logId, lbuf);
+			}
 		}
 
 		if (!mappedOk) return;
@@ -924,17 +1028,14 @@ struct PlayerSlot {
 		pumpStarted = true;
 		std::thread([self = selfShared]() mutable {
 			RoInitialize(RO_INIT_MULTITHREADED);
-			ULONGLONG lastStageTick = GetTickCount64();
-			ULONGLONG lastRealFrameTick = lastStageTick;
-			ULONGLONG lastStallKickTick = 0;
-			int64_t lastRealFramePosMs = -1;
-			uint64_t lastSeenWriteSeq = 0;
+			double lastPollQpcMs = QpcNowMs();
+			double lastPollLogQpcMs = 0.0;
 			for (;;) {
 				HANDLE evt = self->frameEvent;
 				if (evt != nullptr) {
-					WaitForSingleObjectEx(evt, 16, FALSE);
+					WaitForSingleObjectEx(evt, 8, FALSE);
 				} else {
-					Sleep(16);
+					Sleep(8);
 				}
 
 				std::deque<PlayerCmd> pendingCmds;
@@ -942,6 +1043,8 @@ struct PlayerSlot {
 				bool shouldExit = false;
 				bool shouldPollFallback = false;
 				bool needMap = false;
+				double sinceLastEventMs = 0.0;
+				const double nowQpc = QpcNowMs();
 
 				EnterCriticalSection(&self->cs);
 				shouldExit = self->closing;
@@ -961,18 +1064,12 @@ struct PlayerSlot {
 					if (!self->cmdQueue.empty()) {
 						pendingCmds.swap(self->cmdQueue);
 					}
-					if (self->stageWriteSeq != lastSeenWriteSeq) {
-						lastSeenWriteSeq = self->stageWriteSeq;
-						lastStageTick = GetTickCount64();
-						lastRealFrameTick = lastStageTick;
-						lastRealFramePosMs = self->cachedPosMs;
-					}
 					if (self->stageLatestWritten >= 0 && self->stageWriteSeq != self->stageMappedSeq) {
 						needMap = true;
 					}
 					if (mp != nullptr && self->isOpened && self->wantPlay && !self->paused) {
-						ULONGLONG nowTick = GetTickCount64();
-						if (nowTick - lastStageTick >= 150ULL) {
+						sinceLastEventMs = (self->lastEventQpcMs > 0.0) ? (nowQpc - self->lastEventQpcMs) : 999.0;
+						if (sinceLastEventMs >= 60.0 && (nowQpc - lastPollQpcMs) >= 33.0) {
 							shouldPollFallback = true;
 						}
 					}
@@ -1044,10 +1141,9 @@ struct PlayerSlot {
 				}
 
 				if (shouldPollFallback && mp != nullptr) {
+					lastPollQpcMs = nowQpc;
 					bool isPlayingNow = false;
-					bool needKick = false;
 					int64_t pollPosMs = 0;
-					ULONGLONG pollGapReal = 0;
 					try {
 						auto sess = mp->PlaybackSession;
 						if (sess != nullptr && sess->PlaybackState == Windows::Media::Playback::MediaPlaybackState::Playing) {
@@ -1058,40 +1154,17 @@ struct PlayerSlot {
 							self->cachedPosMsAtomic.store(curPos, std::memory_order_relaxed);
 							LeaveCriticalSection(&self->cs);
 							isPlayingNow = true;
-							ULONGLONG nowPoll = GetTickCount64();
-							pollGapReal = nowPoll - lastRealFrameTick;
-							if (pollGapReal >= 750ULL &&
-								curPos > (lastRealFramePosMs + 500LL) &&
-								(nowPoll - lastStallKickTick) >= 2500ULL) {
-								needKick = true;
-								lastStallKickTick = nowPoll;
-							}
 						}
 					} catch (...) {}
-					{
+					if ((nowQpc - lastPollLogQpcMs) >= 500.0) {
+						lastPollLogQpcMs = nowQpc;
 						char lbuf[160] = {};
-						snprintf(lbuf, sizeof(lbuf), "FALLBACK_POLL gapSinceReal=%llums playing=%d pos=%lldms",
-							(unsigned long long)pollGapReal, isPlayingNow ? 1 : 0, (long long)pollPosMs);
+						snprintf(lbuf, sizeof(lbuf), "FALLBACK_POLL sinceEvt=%.0fms playing=%d pos=%lldms",
+							sinceLastEventMs, isPlayingNow ? 1 : 0, (long long)pollPosMs);
 						VideoLogLine(self->logId, lbuf);
 					}
-					if (needKick) {
-						char lbuf[160] = {};
-						snprintf(lbuf, sizeof(lbuf), "STALL_KICK gapSinceReal=%llums pos=%lldms lastPos=%lldms",
-							(unsigned long long)pollGapReal, (long long)pollPosMs, (long long)lastRealFramePosMs);
-						VideoLogLine(self->logId, lbuf, true);
-						try {
-							auto sess = mp->PlaybackSession;
-							if (sess != nullptr) {
-								sess->Position = sess->Position;
-							}
-						} catch (...) {}
-					}
-					lastStageTick = GetTickCount64();
-					if (isPlayingNow && self->CopyVideoFrameToStage(mp)) {
-						EnterCriticalSection(&self->cs);
-						lastSeenWriteSeq = self->stageWriteSeq;
-						needMap = (self->stageLatestWritten >= 0 && self->stageWriteSeq != self->stageMappedSeq);
-						LeaveCriticalSection(&self->cs);
+					if (isPlayingNow && self->CopyVideoFrameToStage(mp, true)) {
+						needMap = true;
 					}
 				}
 
@@ -1106,14 +1179,17 @@ struct PlayerSlot {
 						self->hbStartTick.store(nowHb, std::memory_order_relaxed);
 					} else if ((nowHb - startHb) >= 2000ULL) {
 						self->hbStartTick.store(nowHb, std::memory_order_relaxed);
-						uint32_t fc = self->hbFrameCount.exchange(0, std::memory_order_relaxed);
+						uint32_t ef = self->hbEventFrames.exchange(0, std::memory_order_relaxed);
+						uint32_t pf = self->hbPollFrames.exchange(0, std::memory_order_relaxed);
+						uint32_t uf = self->hbUniqueFrames.exchange(0, std::memory_order_relaxed);
 						uint32_t pc = self->hbPullCount.exchange(0, std::memory_order_relaxed);
+						uint32_t mb = self->hbMapBusy.exchange(0, std::memory_order_relaxed);
 						uint32_t cm = self->hbCopyMiss.exchange(0, std::memory_order_relaxed);
 						uint32_t mm = self->hbMapMiss.exchange(0, std::memory_order_relaxed);
-						uint32_t mg = self->hbMaxGapMs.exchange(0, std::memory_order_relaxed);
-						char lbuf[192] = {};
-						snprintf(lbuf, sizeof(lbuf), "HEARTBEAT frames=%u pulls=%u copyFail=%u mapMiss=%u maxGap=%ums pos=%lldms",
-							fc, pc, cm, mm, mg, (long long)self->cachedPosMsAtomic.load(std::memory_order_relaxed));
+						uint32_t mg = self->hbMaxGapTenths.exchange(0, std::memory_order_relaxed);
+						char lbuf[224] = {};
+						snprintf(lbuf, sizeof(lbuf), "HEARTBEAT evt=%u poll=%u uniq=%u pulls=%u busy=%u copyFail=%u mapErr=%u maxGap=%.1fms pos=%lldms",
+							ef, pf, uf, pc, mb, cm, mm, (double)mg * 0.1, (long long)self->cachedPosMsAtomic.load(std::memory_order_relaxed));
 						VideoLogLine(self->logId, lbuf);
 					}
 				}
@@ -1350,6 +1426,10 @@ static void DestroySlot(int id)
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
 	slot->stageMappedSeq = 0;
+	for (int si = 0; si < 3; ++si) {
+		slot->stageSlotSeq[si] = 0;
+		slot->stageSlotQpcMs[si] = 0.0;
+	}
 	LeaveCriticalSection(&slot->cs);
 
 	slot->hasNewFrameAtomic.store(false, std::memory_order_release);
@@ -1467,18 +1547,27 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
 	slot->stageMappedSeq = 0;
+	for (int si = 0; si < 3; ++si) {
+		slot->stageSlotSeq[si] = 0;
+		slot->stageSlotQpcMs[si] = 0.0;
+	}
+	slot->lastEventQpcMs = 0.0;
+	slot->lastCallbackQpcMs = 0.0;
+	slot->lastUniqueHash = 0;
 	slot->loadStartTick = GetTickCount64();
 	slot->openTick = 0;
 	slot->gotFirstFrame.store(false, std::memory_order_relaxed);
-	slot->lastCallbackTick.store(0, std::memory_order_relaxed);
 	slot->lastPullTick.store(0, std::memory_order_relaxed);
 	slot->lastPullGapLogTick.store(0, std::memory_order_relaxed);
 	slot->hbStartTick.store(0, std::memory_order_relaxed);
-	slot->hbFrameCount.store(0, std::memory_order_relaxed);
+	slot->hbEventFrames.store(0, std::memory_order_relaxed);
+	slot->hbPollFrames.store(0, std::memory_order_relaxed);
+	slot->hbUniqueFrames.store(0, std::memory_order_relaxed);
 	slot->hbPullCount.store(0, std::memory_order_relaxed);
+	slot->hbMapBusy.store(0, std::memory_order_relaxed);
 	slot->hbCopyMiss.store(0, std::memory_order_relaxed);
 	slot->hbMapMiss.store(0, std::memory_order_relaxed);
-	slot->hbMaxGapMs.store(0, std::memory_order_relaxed);
+	slot->hbMaxGapTenths.store(0, std::memory_order_relaxed);
 	slot->cmdQueue.clear();
 	LeaveCriticalSection(&slot->cs);
 	{
@@ -1696,18 +1785,27 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 	slot->stageLatestWritten = -1;
 	slot->stageWriteSeq = 0;
 	slot->stageMappedSeq = 0;
+	for (int si = 0; si < 3; ++si) {
+		slot->stageSlotSeq[si] = 0;
+		slot->stageSlotQpcMs[si] = 0.0;
+	}
+	slot->lastEventQpcMs = 0.0;
+	slot->lastCallbackQpcMs = 0.0;
+	slot->lastUniqueHash = 0;
 	slot->loadStartTick = GetTickCount64();
 	slot->openTick = 0;
 	slot->gotFirstFrame.store(false, std::memory_order_relaxed);
-	slot->lastCallbackTick.store(0, std::memory_order_relaxed);
 	slot->lastPullTick.store(0, std::memory_order_relaxed);
 	slot->lastPullGapLogTick.store(0, std::memory_order_relaxed);
 	slot->hbStartTick.store(0, std::memory_order_relaxed);
-	slot->hbFrameCount.store(0, std::memory_order_relaxed);
+	slot->hbEventFrames.store(0, std::memory_order_relaxed);
+	slot->hbPollFrames.store(0, std::memory_order_relaxed);
+	slot->hbUniqueFrames.store(0, std::memory_order_relaxed);
 	slot->hbPullCount.store(0, std::memory_order_relaxed);
+	slot->hbMapBusy.store(0, std::memory_order_relaxed);
 	slot->hbCopyMiss.store(0, std::memory_order_relaxed);
 	slot->hbMapMiss.store(0, std::memory_order_relaxed);
-	slot->hbMaxGapMs.store(0, std::memory_order_relaxed);
+	slot->hbMaxGapTenths.store(0, std::memory_order_relaxed);
 	slot->cmdQueue.clear();
 	LeaveCriticalSection(&slot->cs);
 	{
