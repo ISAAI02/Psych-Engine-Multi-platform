@@ -54,7 +54,7 @@ class Paths
 
 		// run the garbage collector for good measure lmfao
 		System.gc();
-		#if cpp
+		#if (cpp && (mobile || winrt))
 		cpp.NativeGc.run(true);
 		#end
 	}

@@ -25,6 +25,12 @@ import lime.graphics.Image;
 #if COPYSTATE_ALLOWED
 import states.CopyState;
 #end
+//crash handler stuff
+#if (CRASH_HANDLER && desktop && !winrt)
+import openfl.events.UncaughtErrorEvent;
+import haxe.CallStack;
+import haxe.io.Path;
+#end
 import backend.Highscore;
 
 // NATIVE API STUFF, YOU CAN IGNORE THIS AND SCROLL //
@@ -65,7 +71,7 @@ class Main extends Sprite
 	public static function main():Void
 	{
 		Lib.current.addChild(new Main());
-		#if cpp
+		#if (cpp && (mobile || winrt))
 		cpp.NativeGc.enable(true);
 		#elseif hl
 		hl.Gc.enable(true);
@@ -84,7 +90,9 @@ class Main extends Sprite
 		#end
 		Sys.setCwd(StorageUtil.getStorageDirectory());
 		#end
+		#if (mobile || winrt)
 		backend.CrashHandler.init();
+		#end
 
 		#if VIDEOS_ALLOWED
 		hxvlc.util.Handle.initAsync(null, function(success:Bool):Void
@@ -226,6 +234,10 @@ class Main extends Sprite
 		FlxG.keys.preventDefaultKeys = [TAB];
 		#end
 
+		#if (CRASH_HANDLER && desktop && !winrt)
+		Lib.current.loaderInfo.uncaughtErrorEvents.addEventListener(UncaughtErrorEvent.UNCAUGHT_ERROR, onCrash);
+		#end
+
 		#if DISCORD_ALLOWED
 		DiscordClient.prepare();
 		#end
@@ -250,8 +262,10 @@ class Main extends Sprite
 
 		// shader coords fix
 		FlxG.signals.gameResized.add(function (w, h) {
+			#if (mobile || winrt)
 			if(fpsVar != null)
 				fpsVar.positionFPS(#if winrt 28, 20 #else 10, 3 #end, Math.min(w / FlxG.width, h / FlxG.height));
+			#end
 		     if (FlxG.cameras != null) {
 			   for (cam in FlxG.cameras.list) {
 				if (cam != null && cam.filters != null)
@@ -275,4 +289,52 @@ class Main extends Sprite
 		if (Controls.instance.justReleased('fullscreen'))
 			FlxG.fullscreen = !FlxG.fullscreen;
 	}
+
+	// Code was entirely made by sqirra-rng for their fnf engine named "Izzy Engine", big props to them!!!
+	// very cool person for real they don't get enough credit for their work
+	#if (CRASH_HANDLER && desktop && !winrt)
+	function onCrash(e:UncaughtErrorEvent):Void
+	{
+		var errMsg:String = "";
+		var path:String;
+		var callStack:Array<StackItem> = CallStack.exceptionStack(true);
+		var dateNow:String = Date.now().toString();
+
+		dateNow = dateNow.replace(" ", "_");
+		dateNow = dateNow.replace(":", "'");
+
+		path = "./crash/" + "PsychEngine_" + dateNow + ".txt";
+
+		for (stackItem in callStack)
+		{
+			switch (stackItem)
+			{
+				case FilePos(s, file, line, column):
+					errMsg += file + " (line " + line + ")\n";
+				default:
+					Sys.println(stackItem);
+			}
+		}
+
+		errMsg += "\nUncaught Error: " + e.error;
+		#if officialBuild
+		errMsg += "\nPlease report this error to the GitHub page: https://github.com/ShadowMario/FNF-PsychEngine";
+		#end
+		errMsg += "\n\n> Crash Handler written by: sqirra-rng";
+
+		if (!FileSystem.exists("./crash/"))
+			FileSystem.createDirectory("./crash/");
+
+		File.saveContent(path, errMsg + "\n");
+
+		Sys.println(errMsg);
+		Sys.println("Crash dump saved in " + Path.normalize(path));
+
+		Application.current.window.alert(errMsg, "Error!");
+		#if DISCORD_ALLOWED
+		DiscordClient.shutdown();
+		#end
+		Sys.exit(1);
+	}
+	#end
 }

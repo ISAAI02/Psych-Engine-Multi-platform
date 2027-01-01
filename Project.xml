@@ -78,6 +78,9 @@
 
 	<!-- __________________________ Game Assets & Etc. __________________________ -->
 
+	<!-- Turn on Crash Handler -->
+	<define name="CRASH_HANDLER" if="desktop release" unless="winrt" />
+
 	<!-- Assets -->
 	<assets path="assets/fonts" />
 	<assets path="assets/shared"        exclude="*.ogg" if="web"/>
@@ -109,7 +112,8 @@
 	<define name="CHECK_FOR_UPDATES" if="officialBuild" unless="winrt"/>
 
 	<section if="MODS_ALLOWED" unless="winrt">
-		<assets path='example_mods' rename='mods' embed='false' />
+		<assets path='example_mods' rename='mods' embed='false' type='template' unless="mac || mobile"/>
+		<assets path='example_mods' rename='mods' embed='false' if="mac || mobile"/>
 		<assets path='list.txt' rename='modsList.txt' />
 	</section>
 	
@@ -185,9 +189,9 @@
 	<!--Used for crash handler-->
 	<haxedef name="openfl-enable-handle-error" if="mobile || winrt" />
 	<section if="cpp">
-		<haxedef name="HXCPP_CHECK_POINTER" />
-		<haxedef name="HXCPP_STACK_LINE" />
-		<haxedef name="HXCPP_STACK_TRACE" />
+		<haxedef name="HXCPP_CHECK_POINTER" if="CRASH_HANDLER || mobile || winrt" />
+		<haxedef name="HXCPP_STACK_LINE" if="CRASH_HANDLER || mobile || winrt" />
+		<haxedef name="HXCPP_STACK_TRACE" if="CRASH_HANDLER || mobile || winrt" />
 		<haxedef name="HXCPP_CATCH_SEGV" if="winrt || ios" />
 	</section>
 	

@@ -332,6 +332,7 @@ class ModsMenuState extends MusicBeatState
 
 		changeSelectedMod();
 
+		#if (mobile || winrt)
 		var bottomBG = new FlxSprite(0, FlxG.height - 26).makeGraphic(FlxG.width, 26, 0xFF000000);
 		bottomBG.alpha = 0.6;
 		add(bottomBG);
@@ -340,6 +341,7 @@ class ModsMenuState extends MusicBeatState
 		bottomText.setFormat(Paths.font("vcr.ttf"), 16, FlxColor.WHITE, CENTER);
 		bottomText.scrollFactor.set();
 		add(bottomText);
+		#end
 
 		#if mobile
 		addTouchPad('UP_DOWN', 'B');
@@ -905,7 +907,44 @@ class ModsMenuState extends MusicBeatState
 			button.ignoreCheck = button.onFocus = false;
 		}
 
+		#if (mobile || winrt)
 		curSelectedMod = FlxMath.wrap(curSelectedMod + add, 0, max);
+		#else
+		var lastSelected = curSelectedMod;
+		curSelectedMod += add;
+
+		var limited:Bool = false;
+		if(curSelectedMod < 0)
+		{
+			curSelectedMod = 0;
+			limited = true;
+		}
+		else if(curSelectedMod > max)
+		{
+			curSelectedMod = max;
+			limited = true;
+		}
+
+		if(!isMouseWheel && limited && Math.abs(add) == 1)
+		{
+			if(add < 0) // pressed up on first mod
+			{
+				curSelectedMod = lastSelected;
+				hoveringOnMods = false;
+				curSelectedButton = -1;
+				changeSelectedButton();
+				return;
+			}
+			else // pressed down on last mod
+			{
+				curSelectedMod = lastSelected;
+				hoveringOnMods = false;
+				curSelectedButton = -2;
+				changeSelectedButton();
+				return;
+			}
+		}
+		#end
 		
 		holdingMod = false;
 		holdingElapsed = 0;

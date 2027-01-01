@@ -14,7 +14,7 @@ class CoolUtil
 		return version;
 		#else
 		if (url == null || url.length == 0)
-			url = "https://raw.githubusercontent.com/ISAAI02/FNF-PsychEngine-Mobile-1.0.4/main/gitVersion.txt";
+			url = #if android "https://raw.githubusercontent.com/ISAAI02/FNF-PsychEngine-Mobile-1.0.4/main/gitVersion.txt" #else "https://raw.githubusercontent.com/ShadowMario/FNF-PsychEngine/main/gitVersion.txt" #end;
 		if(ClientPrefs.data.checkForUpdates) {
 			trace('checking for updates...');
 			var http = new haxe.Http(url);

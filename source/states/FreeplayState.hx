@@ -225,7 +225,9 @@ class FreeplayState extends MusicBeatState
 		#end
 		_alphabetBatchIdx = 0;
 		#end
+		#if (mobile || winrt)
 		Paths.clearStoredMemory();
+		#end
 		
 		persistentUpdate = persistentDraw = true;
 		if (FlxG.camera != null)
@@ -395,7 +397,7 @@ class FreeplayState extends MusicBeatState
 		super.create();
 		#if winrt
 		Paths.clearUnusedMemory(false);
-		#else
+		#elseif mobile
 		Paths.clearUnusedMemory();
 		#end
 	}

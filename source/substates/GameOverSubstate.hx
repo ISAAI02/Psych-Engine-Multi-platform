@@ -9,7 +9,9 @@ import flixel.math.FlxPoint;
 
 import states.StoryMenuState;
 import states.FreeplayState;
+#if FEATURE_HAPTICS
 import lime.ui.Haptic;
+#end
 
 class GameOverSubstate extends MusicBeatSubstate
 {
@@ -69,9 +71,6 @@ class GameOverSubstate extends MusicBeatSubstate
 		if (HapticUtil.hapticsAvailable && (ClientPrefs.data.hapticsMode == 'All' || ClientPrefs.data.gameOverVibration))
 			HapticUtil.vibrateGameOver();
 		else if (ClientPrefs.data.gameOverVibration)
-			Haptic.vibrate(0, 500);
-		#else
-		if (ClientPrefs.data.gameOverVibration)
 			Haptic.vibrate(0, 500);
 		#end
 

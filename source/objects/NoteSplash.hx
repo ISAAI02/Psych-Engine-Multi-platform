@@ -218,6 +218,10 @@ class NoteSplash extends FlxSprite
 		}
 
 		setPosition(x, y);
+		#if (!mobile && !winrt)
+		if (babyArrow != null)
+			setPosition(babyArrow.x - Note.swagWidth * 0.95, babyArrow.y - Note.swagWidth); // To prevent it from being misplaced for one game tick
+		#end
 
 		if (note != null)
 			noteData = note.noteData;
@@ -306,6 +310,7 @@ class NoteSplash extends FlxSprite
 		}
 		else
 		{
+			#if (mobile || winrt)
 			if (babyArrow != null && !PlayState.isPixelStage)
 			{
 				var arrowRatio:Float = babyArrow.width / Note.swagWidth;
@@ -332,6 +337,16 @@ class NoteSplash extends FlxSprite
 					y + (Note.swagWidth - height) * 0.5
 				);
 			}
+			#else
+			offset.set(10, 10);
+			var offsets:Array<Float> = [0, 0];
+			if (conf != null) offsets = conf.offsets;
+			if (offsets != null)
+			{
+				offset.x += offsets[0];
+				offset.y += offsets[1];
+			}
+			#end
 		}
 
 		animation.finishCallback = function(name:String) {
@@ -397,6 +412,7 @@ class NoteSplash extends FlxSprite
 
 		if (babyArrow != null)
 		{
+			#if (mobile || winrt)
 			if (inEditor)
 			{
 				if (copyX)
@@ -413,6 +429,13 @@ class NoteSplash extends FlxSprite
 				if (copyY)
 					y = babyArrow.y + (babyArrow.height - height) * 0.5;
 			}
+			#else
+			if (copyX)
+				x = babyArrow.x - Note.swagWidth * 0.95;
+
+			if (copyY)
+				y = babyArrow.y - Note.swagWidth;
+			#end
 		}
 		super.update(elapsed);
 	}

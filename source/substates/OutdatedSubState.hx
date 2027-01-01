@@ -18,7 +18,7 @@ class OutdatedSubState extends MusicBeatSubstate
 	{
 		controls.isInSubstate = true;
 		final enter:String = (controls.mobileC) ? 'A' : 'ENTER';
-		final back:String = (controls.mobileC) ? 'B' : 'BACK';
+		final back:String = (controls.mobileC) ? 'B' : #if mobile 'BACK' #else 'ESCAPE' #end;
 
 		super.create();
 
@@ -60,7 +60,7 @@ class OutdatedSubState extends MusicBeatSubstate
 		if(!leftState) {
 			if (controls.ACCEPT) {
 				leftState = true;
-				CoolUtil.browserLoad("https://github.com/ISAAI02/FNF-PsychEngine-Mobile-1.0.4/releases");
+				CoolUtil.browserLoad(#if android "https://github.com/ISAAI02/FNF-PsychEngine-Mobile-1.0.4/releases" #else "https://github.com/ShadowMario/FNF-PsychEngine/releases" #end);
 			}
 			else if(controls.BACK) {
 				leftState = true;

@@ -12,10 +12,8 @@ import lime.system.System as LimeSystem;
 	The FPS class provides an easy-to-use monitor to display
 	the current frame rate of an OpenFL project
 **/
-#if (cpp && !winrt)
-#if windows
-@:cppFileCode('#include <windows.h>')
-#elseif (ios || mac)
+#if (cpp && mobile)
+#if ios
 @:cppFileCode('#include <mach-o/arch.h>')
 #else
 @:headerInclude('sys/utsname.h')
@@ -85,7 +83,7 @@ class FPSCounter extends TextField
 	{
 		super();
 
-		#if !officialBuild
+		#if (!officialBuild && (mobile || winrt))
 		#if winrt
 		os = '\nOS: ' + getUwpOsName() #if cpp + ' ${getArch() != "Unknown" ? getArch() : ""}' #end;
 		#else
@@ -234,7 +232,7 @@ class FPSCounter extends TextField
 		y = FlxG.game.y + Y;
 	}
 
-	#if cpp
+	#if (cpp && (mobile || winrt))
 	@:noCompletion
 	private function getUwpOsName():String
 	{
@@ -245,34 +243,12 @@ class FPSCounter extends TextField
 		#end
 	}
 
-	#if (windows && !winrt)
-	@:functionCode('
-		SYSTEM_INFO osInfo;
-
-		GetSystemInfo(&osInfo);
-
-		switch(osInfo.wProcessorArchitecture)
-		{
-			case 9:
-				return ::String("x86_64");
-			case 5:
-				return ::String("ARM");
-			case 12:
-				return ::String("ARM64");
-			case 6:
-				return ::String("IA-64");
-			case 0:
-				return ::String("x86");
-			default:
-				return ::String("Unknown");
-		}
-	')
-	#elseif (ios || mac)
+	#if ios
 	@:functionCode('
 		const NXArchInfo *archInfo = NXGetLocalArchInfo();
     	return ::String(archInfo == NULL ? "Unknown" : archInfo->name);
 	')
-	#elseif !winrt
+	#elseif mobile
 	@:functionCode('
 		struct utsname osInfo{};
 		uname(&osInfo);

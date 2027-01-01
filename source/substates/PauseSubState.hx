@@ -15,7 +15,7 @@ class PauseSubState extends MusicBeatSubstate
 	var grpMenuShit:FlxTypedGroup<Alphabet>;
 
 	var menuItems:Array<String> = [];
-	var menuItemsOG:Array<String> = ['Resume', 'Restart Song', 'Chart Editor', 'Change Difficulty', 'Options', 'Exit to menu'];
+	var menuItemsOG:Array<String> = ['Resume', 'Restart Song', #if (mobile || winrt) 'Chart Editor', #end 'Change Difficulty', 'Options', 'Exit to menu'];
 	var difficultyChoices = [];
 	var curSelected:Int = 0;
 
@@ -49,7 +49,7 @@ class PauseSubState extends MusicBeatSubstate
 			menuItemsOG.insert(4 + num, 'Toggle Practice Mode');
 			menuItemsOG.insert(5 + num, 'Toggle Botplay');
 		} else if(PlayState.instance.practiceMode && !PlayState.instance.startingSong)
-			menuItemsOG.insert(3, 'Skip Time');
+			menuItemsOG.insert(#if (mobile || winrt) 3 #else 2 #end, 'Skip Time');
 		menuItems = menuItemsOG;
 
 		for (i in 0...Difficulty.list.length) {
@@ -307,10 +307,12 @@ class PauseSubState extends MusicBeatSubstate
 				case "Restart Song":
 					isExitingMenu = true;
 					restartSong();
+				#if (mobile || winrt)
 				case 'Chart Editor':
 					isExitingMenu = true;
 					PlayState.instance.isExiting = true;
 					PlayState.instance.openChartEditor();
+				#end
 				case "Leave Charting Mode":
 					isExitingMenu = true;
 					restartSong();

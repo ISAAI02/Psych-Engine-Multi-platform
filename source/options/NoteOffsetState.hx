@@ -190,7 +190,7 @@ class NoteOffsetState extends MusicBeatState
 
 	inline function isBluetoothOffsetMode():Bool
 	{
-		return ClientPrefs.data.bluetoothAutoOffset && BluetoothAudioUtil.isBluetoothConnected();
+		return #if android ClientPrefs.data.bluetoothAutoOffset && BluetoothAudioUtil.isBluetoothConnected() #else false #end;
 	}
 
 	var startMousePos:FlxPoint = new FlxPoint();

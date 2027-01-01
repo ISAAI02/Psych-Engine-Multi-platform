@@ -600,11 +600,11 @@ class NotesColorSubState extends MusicBeatSubstate
 
 		// clear groups
 		modeNotes.forEachAlive(function(note:FlxSprite) {
-			//note.kill();
+			#if !mobile note.kill(); #end
 			note.destroy();
 		});
 		myNotes.forEachAlive(function(note:StrumNote) {
-			//note.kill();
+			#if !mobile note.kill(); #end
 			note.destroy();
 		});
 		modeNotes.clear();

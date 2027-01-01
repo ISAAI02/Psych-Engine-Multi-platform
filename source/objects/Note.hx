@@ -567,14 +567,14 @@ class Note extends FlxSprite
 				{
 					y -= PlayState.daPixelZoom * 9.5;
 				}
-				y -= (frameHeight * scale.y) - (myStrum.height / 2);
+				y -= (frameHeight * scale.y) - (#if mobile myStrum.height #else Note.swagWidth #end / 2);
 			}
 		}
 	}
 
 	public function clipToStrumNote(myStrum:StrumNote)
 	{
-		var center:Float = myStrum.y + offsetY + myStrum.height / 2;
+		var center:Float = myStrum.y + offsetY + #if mobile myStrum.height #else Note.swagWidth #end / 2;
 		if((mustPress || !ignoreNote) && (wasGoodHit || (prevNote.wasGoodHit && !canBeHit)))
 		{
 			var swagRect:FlxRect = clipRect;

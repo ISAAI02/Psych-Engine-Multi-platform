@@ -313,7 +313,7 @@ class LoadingState extends MusicBeatState
 
 		if(!spawnedPessy)
 		{
-			if(!transitioning && (controls.ACCEPT || FlxG.touches.getFirst() != null && FlxG.touches.getFirst().justPressed))
+			if(!transitioning && (controls.ACCEPT #if mobile || (FlxG.touches.getFirst() != null && FlxG.touches.getFirst().justPressed) #end))
 			{
 				shakeMult = 1;
 				FlxG.sound.play(Paths.sound('cancelMenu'));

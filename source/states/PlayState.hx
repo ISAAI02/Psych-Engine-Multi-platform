@@ -1,6 +1,8 @@
 package states;
 
+#if (mobile || winrt)
 import sys.thread.Thread;
+#end
 import backend.Highscore;
 import backend.StageData;
 import backend.WeekData;
@@ -74,8 +76,8 @@ import crowplexus.hscript.Printer;
 **/
 class PlayState extends MusicBeatState
 {
-	public static var STRUM_X = 48;
-	public static var STRUM_X_MIDDLESCROLL = -272;
+	public static var STRUM_X = #if (mobile || winrt) 48 #else 42 #end;
+	public static var STRUM_X_MIDDLESCROLL = #if (mobile || winrt) -272 #else -278 #end;
 
 	var _vsliceSavedDownScroll:Null<Bool> = null;
 	var _vsliceSavedMiddleScroll:Null<Bool> = null;
@@ -530,10 +532,16 @@ class PlayState extends MusicBeatState
 
 		Conductor.songPosition = -Conductor.crochet * 5 + Conductor.offset;
 		var showTime:Bool = (ClientPrefs.data.timeBarType != 'Disabled');
+		#if (mobile || winrt)
 		timeTxt = new FlxText(0, 19, 400, "", 32);
+		#else
+		timeTxt = new FlxText(STRUM_X + (FlxG.width / 2) - 248, 19, 400, "", 32);
+		#end
 		timeTxt.setFormat(Paths.font("vcr.ttf"), 32, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 		timeTxt.scrollFactor.set();
+		#if (mobile || winrt)
 		timeTxt.screenCenter(X);
+		#end
 		timeTxt.alpha = 0;
 		timeTxt.borderSize = 2;
 		timeTxt.visible = updateTime = showTime;
@@ -1207,7 +1215,9 @@ class PlayState extends MusicBeatState
 				daNote.visible = false;
 				daNote.ignoreNote = true;
 
-				//if(!ClientPrefs.data.lowQuality || !cpuControlled) daNote.kill();
+				#if (!mobile && !winrt)
+				daNote.kill();
+				#end
 				unspawnNotes.remove(daNote);
 				daNote.destroy();
 			}
@@ -1554,7 +1564,7 @@ class PlayState extends MusicBeatState
 						{
 							sustainNote.x += 310;
 							if(noteColumn > 1) //Up and Right
-								sustainNote.x += FlxG.width / 2 + 20;
+								sustainNote.x += FlxG.width / 2 + #if (mobile || winrt) 20 #else 25 #end;
 						}
 					}
 				}
@@ -1568,7 +1578,7 @@ class PlayState extends MusicBeatState
 					swagNote.x += 310;
 					if(noteColumn > 1) //Up and Right
 					{
-						swagNote.x += FlxG.width / 2 + 20;
+						swagNote.x += FlxG.width / 2 + #if (mobile || winrt) 20 #else 25 #end;
 					}
 				}
 				if(!noteTypes.contains(swagNote.noteType))
@@ -1712,7 +1722,7 @@ class PlayState extends MusicBeatState
 					{
 						babyArrow.x += 310;
 						if(i > 1) { //Up and Right
-							babyArrow.x += FlxG.width / 2 + 20;
+							babyArrow.x += FlxG.width / 2 + #if (mobile || winrt) 20 #else 25 #end;
 						}
 					}
 					opponentStrums.add(babyArrow);
@@ -2830,7 +2840,9 @@ class PlayState extends MusicBeatState
 			antialias = !isPixelStage;
 		}
 
+		#if (mobile || winrt)
 		if (ClientPrefs.data.popUpRating)
+		#end
 		{
 			rating.loadGraphic(Paths.image(uiFolder + daRating.image + uiPostfix));
 			rating.screenCenter();
@@ -3402,7 +3414,9 @@ class PlayState extends MusicBeatState
 	}
 
 	public function invalidateNote(note:Note):Void {
-		//if(!ClientPrefs.data.lowQuality || !cpuControlled) note.kill();
+		#if (!mobile && !winrt)
+		note.kill();
+		#end
 		notes.remove(note, true);
 		note.destroy();
 	}

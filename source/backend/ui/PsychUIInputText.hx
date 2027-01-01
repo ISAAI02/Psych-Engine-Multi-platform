@@ -377,7 +377,9 @@ class PsychUIInputText extends FlxSpriteGroup
 
 	public dynamic function onPressEnter(e:KeyboardEvent)
 	{
+		#if mobile
 		FlxG.stage.window.textInputEnabled = false;
+		#end
 		focusOn = null;
 	}
 
@@ -403,7 +405,9 @@ class PsychUIInputText extends FlxSpriteGroup
 				if(!FlxG.keys.pressed.SHIFT) selectIndex = -1;
 				else if(selectIndex == -1) selectIndex = caretIndex;
 				focusOn = this;
+				#if mobile
 				FlxG.stage.window.textInputEnabled = true;
+				#end
 				caretIndex = 0;
 				var lastBound:Float = 0;
 				var textObjX:Float = textObj.getScreenPosition(camera).x;

@@ -576,7 +576,10 @@ class EditorPlayState extends MusicBeatSubstate
 			antialias = !PlayState.isPixelStage;
 		}
 
-		if(ClientPrefs.data.popUpRating) {
+		#if (mobile || winrt)
+		if(ClientPrefs.data.popUpRating)
+		#end
+		{
 		rating.loadGraphic(Paths.image(uiFolder + daRating.image + PlayState.uiPostfix));
 		rating.screenCenter();
 		rating.x = placement - 40;
@@ -919,7 +922,9 @@ class EditorPlayState extends MusicBeatSubstate
 	}
 
 	public function invalidateNote(note:Note):Void {
-		//if (!ClientPrefs.data.lowQuality) note.kill();
+		#if (!mobile && !winrt)
+		note.kill();
+		#end
 		notes.remove(note, true);
 		note.destroy();
 	}
