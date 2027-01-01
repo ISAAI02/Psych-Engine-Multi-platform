@@ -67,6 +67,8 @@ jobs:
           $ErrorActionPreference = "Stop"
           if ((Test-Path "C:\haxelib\lime") -and (Test-Path "C:\haxelib\hxcpp")) {
             Write-Host "Restored partial Haxelib cache; resetting tracked git files before re-applying toolchain patches..."
+            Write-Host "Installing optimized funkin-modchart (0af17d6)..."
+            & haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized 0af17d665d77dd9b3f8e0382a97ce51cb4a80407 --quiet --skip-dependencies
             foreach ($lib in @("lime", "hxcpp", "linc_luajit")) {
               $gitDir = "C:\haxelib\$lib\git"
               if (Test-Path (Join-Path $gitDir ".git")) {
@@ -129,7 +131,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: export/release/winrt/obj
-          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'source_uwp/**', 'templates_uwp/**', 'setup/patch-hxcpp-sys.ps1') }}
+          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'source_shared_override/**', 'source_uwp/**', 'templates_uwp/**', 'setup/patch-hxcpp-sys.ps1', 'setup/windows-uwp.bat') }}
           restore-keys: |
             uwp-psych-obj-v2-
 
