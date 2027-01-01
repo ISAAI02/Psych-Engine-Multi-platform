@@ -208,6 +208,7 @@ class Main extends Sprite
 		FlxG.autoPause = false;
 		FlxG.mouse.visible = false;
 		HapticUtil.init();
+		backend.XboxEditorCursor.init();
 		FlxG.signals.preStateSwitch.add(function()
 		{
 			HapticUtil.stop(false);
@@ -227,7 +228,7 @@ class Main extends Sprite
 		#end
 
 		FlxG.fixedTimestep = false;
-		FlxG.game.focusLostFramerate = #if winrt 120 #elseif mobile 30 #else 60 #end;
+		FlxG.game.focusLostFramerate = #if winrt ClientPrefs.data.framerate #elseif mobile 30 #else 60 #end;
 		#if web
 		FlxG.keys.preventDefaultKeys.push(TAB);
 		#else
