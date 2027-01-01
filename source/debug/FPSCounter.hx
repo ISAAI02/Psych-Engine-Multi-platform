@@ -137,7 +137,7 @@ class FPSCounter extends TextField
 		os;
 
 		textColor = 0xFFFFFFFF;
-		if (currentFPS < FlxG.stage.window.frameRate * 0.5)
+		if (currentFPS < #if (mobile || winrt) FlxG.stage.window.frameRate #else FlxG.drawFramerate #end * 0.5)
 			textColor = 0xFFFF0000;
 	}
 
@@ -169,6 +169,7 @@ class FPSCounter extends TextField
 		updateText();
 		return;
 		#end
+		#if mobile
 		if (ClientPrefs.data.fpsRework)
 		{
 			// Flixel keeps reseting this to 60 on focus gained
@@ -204,10 +205,11 @@ class FPSCounter extends TextField
 			deltaTimeout = 0.0;
 		}
 		else
+		#end
 		{
 			final now:Float = haxe.Timer.stamp() * 1000;
 			times.push(now);
-			while (times[0] < now - 1000)
+			while (times.length > 0 && times[0] < now - 1000)
 				times.shift();
 			// prevents the overlay from updating every frame, why would you need to anyways @crowplexus
 			if (deltaTimeout < 50)

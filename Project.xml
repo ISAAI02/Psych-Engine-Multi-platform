@@ -45,7 +45,7 @@
 	<!-- ____________________________ Window Settings ___________________________ -->
 
 	<!--These window settings apply to all targets-->
-	<window width="1280" height="720" fps="60" background="#000000" hardware="true" vsync="false" />
+	<window width="1280" height="720" fps="60" background="#000000" hardware="true" vsync="false" allow-high-dpi="true" />
 
 	<!--HTML5-specific-->
 	<window if="html5" resizable="true" />
@@ -54,11 +54,11 @@
 	<window if="desktop" unless="winrt" orientation="landscape" fullscreen="false" resizable="true" vsync="false"/>
 
 	<!--UWP / Xbox Series X|S-specific-->
-	<window if="winrt" fps="60" orientation="landscape" fullscreen="true" resizable="true" vsync="false" allow-high-dpi="true" allow-shaders="true" require-shaders="true" />
+	<window if="winrt" fps="60" orientation="landscape" fullscreen="true" resizable="true" vsync="false" allow-shaders="true" require-shaders="true" />
 	<undefine name="lime-curl" if="winrt" />
 
 	<!--Mobile-specific-->
-	<window if="mobile" orientation="landscape" fullscreen="true" resizable="false" allow-high-dpi="true" allow-shaders="true" require-shaders="true" />
+	<window if="mobile" orientation="landscape" fullscreen="true" resizable="false" allow-shaders="true" require-shaders="true" />
 
 	<!--Switch-specific-->
 	<window if="switch" orientation="landscape" fullscreen="true" width="0" height="0" resizable="true" />

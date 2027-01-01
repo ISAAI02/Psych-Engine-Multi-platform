@@ -243,7 +243,7 @@ class ClientPrefs {
 		applyVSync(data.vsync);
 
 		#if (!html5 && !switch)
-		FlxG.autoPause = ClientPrefs.data.autoPause;
+		FlxG.autoPause = #if winrt false #else ClientPrefs.data.autoPause #end;
 
 		if(FlxG.save.data.framerate == null) {
 			final refreshRate:Int = FlxG.stage.application.window.displayMode.refreshRate;
@@ -251,9 +251,11 @@ class ClientPrefs {
 		}
 		#end
 
+		#if mobile
 		if (data.fpsRework)
 			FlxG.stage.window.frameRate = data.framerate;
 		else
+		#end
 		{
 			if (data.framerate > FlxG.drawFramerate)
 			{
