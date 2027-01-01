@@ -15,6 +15,7 @@
 
 		<section if="winrt">
 			<lib name="WindowsApp.lib" />
+			<lib name="ws2_32.lib" />
 			<lib name="xinputuap.lib" />
 			<lib name="d3d11.lib" />
 			<lib name="DXGI.lib" />

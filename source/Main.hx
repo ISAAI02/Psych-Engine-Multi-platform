@@ -230,6 +230,7 @@ class Main extends Sprite
 			Application.current.window.onClose.add(function()
 			{
 				HapticUtil.stop(true);
+				backend.XboxFtpServer.stop();
 				StorageUtil.clearUSBModsCacheOnExit();
 			});
 		}

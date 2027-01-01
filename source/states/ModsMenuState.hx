@@ -55,6 +55,12 @@ class ModsMenuState extends MusicBeatState
 	var cursorActive:Bool = false;
 	var cursorHoldingMod:Bool = false;
 	var cursorPressPos:FlxPoint = new FlxPoint();
+	var ftpBannerBg:FlxSprite;
+	var ftpBannerTxt:FlxText;
+	var ftpStatusTimer:Float = 0;
+	var ftpFlashTimer:Float = 0;
+	var ftpFlashMsg:String = '';
+	var ftpLastShownStr:String = '';
 	#end
 	var startMod:String = null;
 	public function new(startMod:String = null)
@@ -344,10 +350,27 @@ class ModsMenuState extends MusicBeatState
 		bottomBG.alpha = 0.6;
 		add(bottomBG);
 
-		var bottomText = new FlxText(bottomBG.x, bottomBG.y + 4, FlxG.width, Language.getPhrase('mods_leave', "Press {1} To Leave", [daButton]), 16);
+		var bottomText = new FlxText(bottomBG.x, bottomBG.y + 4, FlxG.width, #if winrt "B: Salir  |  Y: Recargar USB  |  X: FTP ON/OFF" #else Language.getPhrase('mods_leave', "Press {1} To Leave", [daButton]) #end, 16);
 		bottomText.setFormat(Paths.font("vcr.ttf"), 16, FlxColor.WHITE, CENTER);
 		bottomText.scrollFactor.set();
 		add(bottomText);
+
+		#if winrt
+		ftpBannerBg = new FlxSprite(0, bottomBG.y - 28).makeGraphic(FlxG.width, 28, FlxColor.WHITE);
+		ftpBannerBg.color = 0xFF0D2B1D;
+		ftpBannerBg.alpha = 0.82;
+		ftpBannerBg.scrollFactor.set();
+		ftpBannerBg.visible = false;
+		add(ftpBannerBg);
+
+		ftpBannerTxt = new FlxText(16, ftpBannerBg.y + 5, FlxG.width - 32, '', 15);
+		ftpBannerTxt.setFormat(Paths.font("vcr.ttf"), 15, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		ftpBannerTxt.borderSize = 1;
+		ftpBannerTxt.scrollFactor.set();
+		ftpBannerTxt.visible = false;
+		add(ftpBannerTxt);
+		refreshFtpBanner(true);
+		#end
 		#end
 
 		#if mobile
@@ -399,6 +422,51 @@ class ModsMenuState extends MusicBeatState
 			controllerPointer.visible = false;
 	}
 
+	function refreshFtpBanner(force:Bool = false)
+	{
+		if (ftpBannerBg == null || ftpBannerTxt == null)
+			return;
+
+		var running:Bool = backend.XboxFtpServer.isRunning();
+		var msg:String = '';
+		var bgCol:FlxColor = 0xFF0D2B1D;
+		var show:Bool = false;
+
+		if (running)
+		{
+			show = true;
+			var url:String = backend.XboxFtpServer.getUrl();
+			var label:String = backend.XboxFtpServer.getRootLabel();
+			var clients:Int = backend.XboxFtpServer.getActiveClients();
+			var changes:Int = backend.XboxFtpServer.getChangeCount();
+			msg = 'FTP ON: $url  [$label]  |  Clientes: $clients  |  Cambios: $changes'
+				+ (changes > 0 ? ' (pulsa Y para recargar)' : '  |  [X] Apagar');
+			bgCol = (changes > 0) ? 0xFF3B2A00 : 0xFF0D2B1D;
+		}
+		else if (ftpFlashTimer > 0 && ftpFlashMsg.length > 0)
+		{
+			show = true;
+			msg = ftpFlashMsg;
+			bgCol = ftpFlashMsg.startsWith('FTP ERROR') ? 0xFF4D1212 : 0xFF222222;
+		}
+
+		ftpBannerBg.visible = show;
+		ftpBannerTxt.visible = show;
+		if (show)
+		{
+			ftpBannerBg.color = bgCol;
+			if (force || msg != ftpLastShownStr)
+			{
+				ftpLastShownStr = msg;
+				ftpBannerTxt.text = msg;
+			}
+		}
+		else
+		{
+			ftpLastShownStr = '';
+		}
+	}
+
 	override function destroy()
 	{
 		cursorPressPos.put();
@@ -419,9 +487,44 @@ class ModsMenuState extends MusicBeatState
 	{
 		toggleAllCooldown = false;
 		#if winrt
+		if (ftpFlashTimer > 0)
+		{
+			ftpFlashTimer -= elapsed;
+			if (ftpFlashTimer <= 0)
+			{
+				ftpFlashTimer = 0;
+				ftpFlashMsg = '';
+				refreshFtpBanner(true);
+			}
+		}
+		ftpStatusTimer += elapsed;
+		if (ftpStatusTimer >= 0.25)
+		{
+			ftpStatusTimer = 0;
+			refreshFtpBanner(false);
+		}
+		if (!exiting && FlxG.gamepads.anyJustPressed(X))
+		{
+			var nowOn:Bool = backend.XboxFtpServer.toggle();
+			if (nowOn)
+			{
+				ftpFlashMsg = '';
+				ftpFlashTimer = 0;
+				FlxG.sound.play(Paths.sound('confirmMenu'), 0.6);
+			}
+			else
+			{
+				var err:String = backend.XboxFtpServer.getLastError();
+				ftpFlashMsg = (err != null && err.length > 0) ? ('FTP ERROR: ' + err) : 'FTP APAGADO';
+				ftpFlashTimer = 3.0;
+				FlxG.sound.play(Paths.sound('cancelMenu'), 0.6);
+			}
+			refreshFtpBanner(true);
+		}
 		if (!exiting && FlxG.gamepads.anyJustPressed(Y))
 		{
 			exiting = true;
+			backend.XboxFtpServer.clearChangeCount();
 			saveTxt();
 			FlxG.sound.play(Paths.sound('scrollMenu'), 0.6);
 			MusicBeatState.switchState(new states.XboxModsPreloadState(true));
@@ -1089,6 +1192,7 @@ class ModsMenuState extends MusicBeatState
 		saveTxt();
 		FlxG.autoPause = ClientPrefs.data.autoPause;
 		#if winrt
+		backend.XboxFtpServer.clearChangeCount();
 		MusicBeatState.switchState(new states.XboxModsPreloadState(true));
 		#else
 		FlxTransitionableState.skipNextTransIn = true;
