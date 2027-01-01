@@ -21,6 +21,10 @@
 			<lib name="DXGI.lib" />
 			<lib name="Dwrite.lib" />
 			<lib name="D3dcompiler.lib" />
+			<lib name="mfplat.lib" />
+			<lib name="mfreadwrite.lib" />
+			<lib name="mfuuid.lib" />
+			<lib name="xaudio2.lib" />
 		</section>
 
 		<lib name="libApplicationMain${DBG}${LIBEXT}" />
