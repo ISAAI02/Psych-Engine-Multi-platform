@@ -511,6 +511,7 @@ class Note extends FlxSprite
 		var strumAlpha:Float = myStrum.alpha;
 		var strumDirection:Float = myStrum.direction;
 
+		#if mobile
 		if (MobileData.mode == 4 && !inEditor)
 		{
 			if (!mustPress)
@@ -542,6 +543,7 @@ class Note extends FlxSprite
 				}
 			}
 		}
+		#end
 
 		distance = (0.45 * (Conductor.songPosition - strumTime) * songSpeed * multSpeed);
 		if (!myStrum.downScroll) distance *= -1;

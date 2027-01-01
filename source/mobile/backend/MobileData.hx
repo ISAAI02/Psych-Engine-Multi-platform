@@ -253,6 +253,9 @@ class MobileData
 
 	static function set_mode(mode:Int = 3)
 	{
+		if (save == null)
+			return mode;
+
 		save.data.mobileControlsMode = mode;
 		save.flush();
 		return mode;
@@ -262,6 +265,9 @@ class MobileData
 	{
 		if (forcedMode != null)
 			return forcedMode;
+
+		if (save == null)
+			return #if mobile 3 #else -1 #end;
 
 		if (save.data.mobileControlsMode == null || save.data.mobileControlsMode > MAX_MODE || save.data.mobileControlsMode < 0)
 		{

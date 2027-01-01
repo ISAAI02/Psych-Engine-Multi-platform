@@ -43,7 +43,7 @@ class MobileFunctions
 
 		Lua_helper.add_callback(lua, 'mobileControlsMode', () -> getMobileControlsAsString());
 		Lua_helper.add_callback(lua, 'getMobileControlsMode', () -> getMobileControlsAsString());
-		Lua_helper.add_callback(lua, 'getMobileControlsID', () -> MobileData.mode);
+		Lua_helper.add_callback(lua, 'getMobileControlsID', () -> #if mobile MobileData.mode #else -1 #end);
 
 		var switchPadCallback = function(mode:Dynamic):Bool
 		{
@@ -343,7 +343,7 @@ class MobileFunctions
 
 	public static function getMobileControlsAsString():String
 	{
-		return MobileData.modeToString(MobileData.mode);
+		return #if mobile MobileData.modeToString(MobileData.mode) #else 'none' #end;
 	}
 }
 

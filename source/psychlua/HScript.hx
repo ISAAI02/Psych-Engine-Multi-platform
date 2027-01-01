@@ -419,8 +419,8 @@ class HScript extends Iris
 		set('setMobileControlsMode', hscriptSwitchPad);
 		set('changeMobileControls', hscriptSwitchPad);
 		set('setMobilePad', hscriptSwitchPad);
-		set('getMobileControlsMode', () -> MobileData.modeToString(MobileData.mode));
-		set('getMobileControlsID', () -> MobileData.mode);
+		set('getMobileControlsMode', () -> #if mobile MobileData.modeToString(MobileData.mode) #else 'none' #end);
+		set('getMobileControlsID', () -> #if mobile MobileData.mode #else -1 #end);
 		set('vibrate', function(?duration:Null<Float>, ?period:Null<Float>, ?amplitude:Null<Float>) {
 			#if (FEATURE_HAPTICS || winrt)
 			HapticUtil.vibrateLegacy(duration, period, amplitude);
