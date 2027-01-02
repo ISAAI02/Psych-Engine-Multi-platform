@@ -3419,7 +3419,11 @@ class PlayState extends MusicBeatState
 			{
 				#if (FEATURE_HAPTICS || winrt)
 				if (!cpuControlled)
+					#if winrt
 					HapticUtil.registerNoteHit(note.noteData);
+					#else
+					HapticUtil.registerNoteHit();
+					#end
 				#end
 				combo++;
 				if(combo > 9999) combo = 9999;
