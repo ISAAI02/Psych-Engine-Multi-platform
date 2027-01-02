@@ -22,6 +22,7 @@ import haxe.io.BytesData;
 #include <roapi.h>
 #include <atomic>
 #include <memory>
+#include <new>
 #include <map>
 #include <string>
 #include <vector>
@@ -384,6 +385,546 @@ static T WaitAsyncWorker(Windows::Foundation::IAsyncOperation<T>^ op, DWORD time
 		return T();
 	}
 	return box->res;
+}
+
+static const wchar_t* InferVideoMimeType(const std::wstring& winPath)
+{
+	size_t slash = winPath.find_last_of(L"\\\\/");
+	size_t dot = winPath.find_last_of(L\'.\');
+	if (dot == std::wstring::npos || (slash != std::wstring::npos && dot < slash)) {
+		return nullptr;
+	}
+	std::wstring ext = winPath.substr(dot);
+	for (auto& c : ext) {
+		if (c >= L\'A\' && c <= L\'Z\') c = (wchar_t)(c - L\'A\' + L\'a\');
+	}
+	if (ext == L".mp4" || ext == L".m4v") return L"video/mp4";
+	if (ext == L".mov") return L"video/quicktime";
+	if (ext == L".mkv") return L"video/x-matroska";
+	if (ext == L".webm") return L"video/webm";
+	if (ext == L".avi") return L"video/x-msvideo";
+	if (ext == L".wmv") return L"video/x-ms-wmv";
+	if (ext == L".asf") return L"video/x-ms-asf";
+	if (ext == L".mpg" || ext == L".mpeg") return L"video/mpeg";
+	return nullptr;
+}
+
+static HANDLE OpenLocalFileHandleForRead(const std::wstring& winPath, std::string& outTag)
+{
+	CREATEFILE2_EXTENDED_PARAMETERS ext = {};
+	ext.dwSize = sizeof(ext);
+	ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+	ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
+	static const DWORD shareAttempts[3] = {
+		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		FILE_SHARE_READ | FILE_SHARE_WRITE,
+		FILE_SHARE_READ
+	};
+	HANDLE hFile = CreateFile2FromAppW(winPath.c_str(), GENERIC_READ, shareAttempts[0], OPEN_EXISTING, &ext);
+	DWORD lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+	if (hFile != INVALID_HANDLE_VALUE) {
+		outTag = "fromapp_stream";
+		return hFile;
+	}
+	for (int si = 1; si < 3 && hFile == INVALID_HANDLE_VALUE && (lastErr == ERROR_SHARING_VIOLATION || lastErr == ERROR_ACCESS_DENIED); ++si) {
+		hFile = CreateFile2FromAppW(winPath.c_str(), GENERIC_READ, shareAttempts[si], OPEN_EXISTING, &ext);
+		lastErr = (hFile == INVALID_HANDLE_VALUE) ? GetLastError() : ERROR_SUCCESS;
+		if (hFile != INVALID_HANDLE_VALUE) {
+			outTag = "fromapp_stream";
+			return hFile;
+		}
+	}
+	if (hFile == INVALID_HANDLE_VALUE && lastErr == ERROR_ACCESS_DENIED && g_psych_uwp_broker_open_fn != nullptr) {
+		hFile = (HANDLE)g_psych_uwp_broker_open_fn(winPath.c_str(), (unsigned long)GENERIC_READ, (unsigned long)FILE_SHARE_READ, (unsigned long)OPEN_EXISTING);
+		if (hFile != INVALID_HANDLE_VALUE) {
+			outTag = "broker_stream";
+			return hFile;
+		}
+	}
+	return INVALID_HANDLE_VALUE;
+}
+
+static const GUID kIidStreamingReadOp = { 0x7c8e9b21, 0x4f3a, 0x4d1e, { 0x9b, 0x22, 0x6a, 0x11, 0x8f, 0x0c, 0x5d, 0x47 } };
+
+// Buffered streaming IMFByteStream over CreateFile2FromAppW (keeps IMFSourceReader,
+// eliminates full-file RAM copy / InMemoryRandomAccessStream stalls on large USB videos).
+class StreamingFileByteStream final : public IMFByteStream, public IMFAttributes {
+public:
+	static constexpr size_t kBufSize = 512u * 1024u;
+	static constexpr uint64_t kAlignMask = ~((uint64_t)65535ULL);
+
+	static HRESULT Create(
+		HANDLE hFile,
+		uint64_t fileSize,
+		const std::wstring& originPath,
+		const wchar_t* mimeType,
+		Microsoft::WRL::ComPtr<IMFByteStream>& outStream)
+	{
+		outStream.Reset();
+		if (hFile == INVALID_HANDLE_VALUE || fileSize == 0) return E_INVALIDARG;
+
+		Microsoft::WRL::ComPtr<IMFAttributes> attrs;
+		HRESULT hr = MFCreateAttributes(&attrs, 4);
+		if (FAILED(hr) || !attrs) return FAILED(hr) ? hr : E_FAIL;
+
+		if (!originPath.empty()) {
+			attrs->SetString(MF_BYTESTREAM_ORIGIN_NAME, originPath.c_str());
+		}
+		if (mimeType != nullptr && mimeType[0] != 0) {
+			attrs->SetString(MF_BYTESTREAM_CONTENT_TYPE, mimeType);
+		}
+
+		StreamingFileByteStream* obj = new (std::nothrow) StreamingFileByteStream(hFile, fileSize, attrs);
+		if (!obj) return E_OUTOFMEMORY;
+
+		outStream.Attach(static_cast<IMFByteStream*>(obj));
+		return S_OK;
+	}
+
+	// IUnknown
+	HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+	{
+		if (!ppv) return E_POINTER;
+		*ppv = nullptr;
+		if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFByteStream)) {
+			*ppv = static_cast<IMFByteStream*>(this);
+			AddRef();
+			return S_OK;
+		}
+		if (riid == __uuidof(IMFAttributes)) {
+			*ppv = static_cast<IMFAttributes*>(this);
+			AddRef();
+			return S_OK;
+		}
+		return E_NOINTERFACE;
+	}
+
+	ULONG STDMETHODCALLTYPE AddRef() override
+	{
+		return (ULONG)m_refCount.fetch_add(1, std::memory_order_relaxed) + 1u;
+	}
+
+	ULONG STDMETHODCALLTYPE Release() override
+	{
+		LONG r = m_refCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
+		if (r == 0) delete this;
+		return (ULONG)r;
+	}
+
+	// IMFByteStream
+	HRESULT STDMETHODCALLTYPE GetCapabilities(DWORD* pdwCapabilities) override
+	{
+		if (!pdwCapabilities) return E_POINTER;
+		*pdwCapabilities = MFBYTESTREAM_IS_READABLE | MFBYTESTREAM_IS_SEEKABLE;
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE GetLength(QWORD* pqwLength) override
+	{
+		if (!pqwLength) return E_POINTER;
+		EnterCriticalSection(&m_cs);
+		*pqwLength = (QWORD)m_size;
+		LeaveCriticalSection(&m_cs);
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE SetLength(QWORD) override
+	{
+		return E_NOTIMPL;
+	}
+
+	HRESULT STDMETHODCALLTYPE GetCurrentPosition(QWORD* pqwPosition) override
+	{
+		if (!pqwPosition) return E_POINTER;
+		EnterCriticalSection(&m_cs);
+		*pqwPosition = (QWORD)m_pos;
+		LeaveCriticalSection(&m_cs);
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE SetCurrentPosition(QWORD qwPosition) override
+	{
+		EnterCriticalSection(&m_cs);
+		if (m_closed || m_file == INVALID_HANDLE_VALUE) {
+			LeaveCriticalSection(&m_cs);
+			return E_HANDLE;
+		}
+		m_pos = ((uint64_t)qwPosition > m_size) ? m_size : (uint64_t)qwPosition;
+		LeaveCriticalSection(&m_cs);
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE IsEndOfStream(BOOL* pfEndOfStream) override
+	{
+		if (!pfEndOfStream) return E_POINTER;
+		EnterCriticalSection(&m_cs);
+		*pfEndOfStream = (m_pos >= m_size) ? TRUE : FALSE;
+		LeaveCriticalSection(&m_cs);
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE Read(BYTE* pb, ULONG cb, ULONG* pcbRead) override
+	{
+		return ReadInternal(pb, cb, pcbRead);
+	}
+
+	HRESULT STDMETHODCALLTYPE BeginRead(BYTE* pb, ULONG cb, IMFAsyncCallback* pCallback, IUnknown* punkState) override
+	{
+		if (!pb || !pCallback) return E_POINTER;
+
+		EnterCriticalSection(&m_cs);
+		bool closed = (m_closed || m_file == INVALID_HANDLE_VALUE);
+		LeaveCriticalSection(&m_cs);
+		if (closed) return E_HANDLE;
+
+		ReadOp* rawOp = new (std::nothrow) ReadOp(this, pb, cb);
+		if (!rawOp) return E_OUTOFMEMORY;
+
+		Microsoft::WRL::ComPtr<ReadOp> op;
+		op.Attach(rawOp);
+
+		Microsoft::WRL::ComPtr<IMFAsyncResult> userRes;
+		HRESULT hr = MFCreateAsyncResult(op.Get(), pCallback, punkState, &userRes);
+		if (FAILED(hr) || !userRes) return FAILED(hr) ? hr : E_FAIL;
+
+		return MFPutWorkItem2(MFASYNC_CALLBACK_QUEUE_MULTITHREADED, 0, &s_readCallback, userRes.Get());
+	}
+
+	HRESULT STDMETHODCALLTYPE EndRead(IMFAsyncResult* pResult, ULONG* pcbRead) override
+	{
+		if (!pResult || !pcbRead) return E_POINTER;
+		*pcbRead = 0;
+
+		Microsoft::WRL::ComPtr<IUnknown> opUnk;
+		HRESULT hr = pResult->GetObject(&opUnk);
+		if (FAILED(hr) || !opUnk) return FAILED(hr) ? hr : E_UNEXPECTED;
+
+		ReadOp* op = nullptr;
+		hr = opUnk->QueryInterface(kIidStreamingReadOp, reinterpret_cast<void**>(&op));
+		if (FAILED(hr) || !op) return E_INVALIDARG;
+
+		*pcbRead = op->bytesRead;
+		HRESULT opHr = op->hr;
+		op->Release();
+		return opHr;
+	}
+
+	HRESULT STDMETHODCALLTYPE Write(const BYTE*, ULONG, ULONG*) override
+	{
+		return E_NOTIMPL;
+	}
+
+	HRESULT STDMETHODCALLTYPE BeginWrite(const BYTE*, ULONG, IMFAsyncCallback*, IUnknown*) override
+	{
+		return E_NOTIMPL;
+	}
+
+	HRESULT STDMETHODCALLTYPE EndWrite(IMFAsyncResult*, ULONG*) override
+	{
+		return E_NOTIMPL;
+	}
+
+	HRESULT STDMETHODCALLTYPE Seek(MFBYTESTREAM_SEEK_ORIGIN SeekOrigin, LONGLONG llSeekOffset, DWORD, QWORD* pqwCurrentPosition) override
+	{
+		EnterCriticalSection(&m_cs);
+		if (m_closed || m_file == INVALID_HANDLE_VALUE) {
+			LeaveCriticalSection(&m_cs);
+			return E_HANDLE;
+		}
+		uint64_t target = m_pos;
+		if (SeekOrigin == msoBegin) {
+			if (llSeekOffset < 0) {
+				LeaveCriticalSection(&m_cs);
+				return E_INVALIDARG;
+			}
+			target = (uint64_t)llSeekOffset;
+		} else if (SeekOrigin == msoCurrent) {
+			if (llSeekOffset < 0) {
+				uint64_t back = (uint64_t)(-(llSeekOffset + 1LL)) + 1ULL;
+				if (back > m_pos) {
+					LeaveCriticalSection(&m_cs);
+					return E_INVALIDARG;
+				}
+				target = m_pos - back;
+			} else {
+				uint64_t fwd = (uint64_t)llSeekOffset;
+				target = (fwd > UINT64_MAX - m_pos) ? m_size : (m_pos + fwd);
+			}
+		} else {
+			LeaveCriticalSection(&m_cs);
+			return E_INVALIDARG;
+		}
+		if (target > m_size) target = m_size;
+		m_pos = target;
+		if (pqwCurrentPosition) *pqwCurrentPosition = (QWORD)m_pos;
+		LeaveCriticalSection(&m_cs);
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE Flush() override
+	{
+		return S_OK;
+	}
+
+	HRESULT STDMETHODCALLTYPE Close() override
+	{
+		EnterCriticalSection(&m_cs);
+		m_closed = true;
+		if (m_file != INVALID_HANDLE_VALUE) {
+			CloseHandle(m_file);
+			m_file = INVALID_HANDLE_VALUE;
+		}
+		m_bufLen = 0;
+		LeaveCriticalSection(&m_cs);
+		return S_OK;
+	}
+
+	// IMFAttributes (forwarded to m_attrs)
+	HRESULT STDMETHODCALLTYPE GetItem(REFGUID guidKey, PROPVARIANT* pValue) override { return m_attrs->GetItem(guidKey, pValue); }
+	HRESULT STDMETHODCALLTYPE GetItemType(REFGUID guidKey, MF_ATTRIBUTE_TYPE* pType) override { return m_attrs->GetItemType(guidKey, pType); }
+	HRESULT STDMETHODCALLTYPE CompareItem(REFGUID guidKey, REFPROPVARIANT Value, BOOL* pbResult) override { return m_attrs->CompareItem(guidKey, Value, pbResult); }
+	HRESULT STDMETHODCALLTYPE Compare(IMFAttributes* pTheirs, MF_ATTRIBUTES_MATCH_TYPE MatchType, BOOL* pbResult) override { return m_attrs->Compare(pTheirs, MatchType, pbResult); }
+	HRESULT STDMETHODCALLTYPE GetUINT32(REFGUID guidKey, UINT32* punValue) override { return m_attrs->GetUINT32(guidKey, punValue); }
+	HRESULT STDMETHODCALLTYPE GetUINT64(REFGUID guidKey, UINT64* punValue) override { return m_attrs->GetUINT64(guidKey, punValue); }
+	HRESULT STDMETHODCALLTYPE GetDouble(REFGUID guidKey, double* pfValue) override { return m_attrs->GetDouble(guidKey, pfValue); }
+	HRESULT STDMETHODCALLTYPE GetGUID(REFGUID guidKey, GUID* pguidValue) override { return m_attrs->GetGUID(guidKey, pguidValue); }
+	HRESULT STDMETHODCALLTYPE GetStringLength(REFGUID guidKey, UINT32* pcchLength) override { return m_attrs->GetStringLength(guidKey, pcchLength); }
+	HRESULT STDMETHODCALLTYPE GetString(REFGUID guidKey, LPWSTR pwszValue, UINT32 cchBufSize, UINT32* pcchLength) override { return m_attrs->GetString(guidKey, pwszValue, cchBufSize, pcchLength); }
+	HRESULT STDMETHODCALLTYPE GetAllocatedString(REFGUID guidKey, LPWSTR* ppwszValue, UINT32* pcchLength) override { return m_attrs->GetAllocatedString(guidKey, ppwszValue, pcchLength); }
+	HRESULT STDMETHODCALLTYPE GetBlobSize(REFGUID guidKey, UINT32* pcbBlobSize) override { return m_attrs->GetBlobSize(guidKey, pcbBlobSize); }
+	HRESULT STDMETHODCALLTYPE GetBlob(REFGUID guidKey, UINT8* pBuf, UINT32 cbBufSize, UINT32* pcbBlobSize) override { return m_attrs->GetBlob(guidKey, pBuf, cbBufSize, pcbBlobSize); }
+	HRESULT STDMETHODCALLTYPE GetAllocatedBlob(REFGUID guidKey, UINT8** ppBuf, UINT32* pcbSize) override { return m_attrs->GetAllocatedBlob(guidKey, ppBuf, pcbSize); }
+	HRESULT STDMETHODCALLTYPE GetUnknown(REFGUID guidKey, REFIID riid, LPVOID* ppv) override { return m_attrs->GetUnknown(guidKey, riid, ppv); }
+	HRESULT STDMETHODCALLTYPE SetItem(REFGUID guidKey, REFPROPVARIANT Value) override { return m_attrs->SetItem(guidKey, Value); }
+	HRESULT STDMETHODCALLTYPE DeleteItem(REFGUID guidKey) override { return m_attrs->DeleteItem(guidKey); }
+	HRESULT STDMETHODCALLTYPE DeleteAllItems() override { return m_attrs->DeleteAllItems(); }
+	HRESULT STDMETHODCALLTYPE SetUINT32(REFGUID guidKey, UINT32 unValue) override { return m_attrs->SetUINT32(guidKey, unValue); }
+	HRESULT STDMETHODCALLTYPE SetUINT64(REFGUID guidKey, UINT64 unValue) override { return m_attrs->SetUINT64(guidKey, unValue); }
+	HRESULT STDMETHODCALLTYPE SetDouble(REFGUID guidKey, double fValue) override { return m_attrs->SetDouble(guidKey, fValue); }
+	HRESULT STDMETHODCALLTYPE SetGUID(REFGUID guidKey, REFGUID guidValue) override { return m_attrs->SetGUID(guidKey, guidValue); }
+	HRESULT STDMETHODCALLTYPE SetString(REFGUID guidKey, LPCWSTR wszValue) override { return m_attrs->SetString(guidKey, wszValue); }
+	HRESULT STDMETHODCALLTYPE SetBlob(REFGUID guidKey, const UINT8* pBuf, UINT32 cbBufSize) override { return m_attrs->SetBlob(guidKey, pBuf, cbBufSize); }
+	HRESULT STDMETHODCALLTYPE SetUnknown(REFGUID guidKey, IUnknown* pUnknown) override { return m_attrs->SetUnknown(guidKey, pUnknown); }
+	HRESULT STDMETHODCALLTYPE LockStore() override { return m_attrs->LockStore(); }
+	HRESULT STDMETHODCALLTYPE UnlockStore() override { return m_attrs->UnlockStore(); }
+	HRESULT STDMETHODCALLTYPE GetCount(UINT32* pcItems) override { return m_attrs->GetCount(pcItems); }
+	HRESULT STDMETHODCALLTYPE GetItemByIndex(UINT32 unIndex, GUID* pguidKey, PROPVARIANT* pValue) override { return m_attrs->GetItemByIndex(unIndex, pguidKey, pValue); }
+	HRESULT STDMETHODCALLTYPE CopyAllItems(IMFAttributes* pDest) override { return m_attrs->CopyAllItems(pDest); }
+
+private:
+	struct ReadOp final : public IUnknown {
+		std::atomic<LONG> refCount{1};
+		Microsoft::WRL::ComPtr<StreamingFileByteStream> owner;
+		BYTE* pb = nullptr;
+		ULONG cb = 0;
+		ULONG bytesRead = 0;
+		HRESULT hr = S_OK;
+
+		ReadOp(StreamingFileByteStream* o, BYTE* buf, ULONG len) : owner(o), pb(buf), cb(len) {}
+
+		HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+		{
+			if (!ppv) return E_POINTER;
+			*ppv = nullptr;
+			if (riid == __uuidof(IUnknown) || riid == kIidStreamingReadOp) {
+				*ppv = static_cast<IUnknown*>(this);
+				AddRef();
+				return S_OK;
+			}
+			return E_NOINTERFACE;
+		}
+		ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)refCount.fetch_add(1, std::memory_order_relaxed) + 1u; }
+		ULONG STDMETHODCALLTYPE Release() override
+		{
+			LONG r = refCount.fetch_sub(1, std::memory_order_acq_rel) - 1;
+			if (r == 0) delete this;
+			return (ULONG)r;
+		}
+	};
+
+	struct ReadWorkCallback final : public IMFAsyncCallback {
+		HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override
+		{
+			if (!ppv) return E_POINTER;
+			*ppv = nullptr;
+			if (riid == __uuidof(IUnknown) || riid == __uuidof(IMFAsyncCallback)) {
+				*ppv = static_cast<IMFAsyncCallback*>(this);
+				return S_OK;
+			}
+			return E_NOINTERFACE;
+		}
+		ULONG STDMETHODCALLTYPE AddRef() override { return 1u; }
+		ULONG STDMETHODCALLTYPE Release() override { return 1u; }
+		HRESULT STDMETHODCALLTYPE GetParameters(DWORD*, DWORD*) override { return E_NOTIMPL; }
+		HRESULT STDMETHODCALLTYPE Invoke(IMFAsyncResult* pWorkResult) override
+		{
+			if (!pWorkResult) return E_POINTER;
+			Microsoft::WRL::ComPtr<IUnknown> stateUnk;
+			if (FAILED(pWorkResult->GetState(&stateUnk)) || !stateUnk) return E_UNEXPECTED;
+			Microsoft::WRL::ComPtr<IMFAsyncResult> userRes;
+			if (FAILED(stateUnk.As(&userRes)) || !userRes) return E_UNEXPECTED;
+			Microsoft::WRL::ComPtr<IUnknown> opUnk;
+			if (FAILED(userRes->GetObject(&opUnk)) || !opUnk) return E_UNEXPECTED;
+			ReadOp* op = nullptr;
+			if (FAILED(opUnk->QueryInterface(kIidStreamingReadOp, reinterpret_cast<void**>(&op))) || !op) return E_UNEXPECTED;
+			op->hr = op->owner->ReadInternal(op->pb, op->cb, &op->bytesRead);
+			userRes->SetStatus(op->hr);
+			op->Release();
+			return MFInvokeCallback(userRes.Get());
+		}
+	};
+
+	static ReadWorkCallback s_readCallback;
+
+	StreamingFileByteStream(HANDLE hFile, uint64_t fileSize, const Microsoft::WRL::ComPtr<IMFAttributes>& attrs)
+		: m_file(hFile), m_size(fileSize), m_attrs(attrs)
+	{
+		InitializeCriticalSection(&m_cs);
+		m_buf.resize(kBufSize);
+	}
+
+	~StreamingFileByteStream()
+	{
+		Close();
+		DeleteCriticalSection(&m_cs);
+	}
+
+	bool EnsureFilePosLocked(uint64_t target)
+	{
+		if (m_filePos == target) return true;
+		LARGE_INTEGER li = {};
+		li.QuadPart = (LONGLONG)target;
+		LARGE_INTEGER actual = {};
+		if (!SetFilePointerEx(m_file, li, &actual, FILE_BEGIN)) return false;
+		m_filePos = (uint64_t)actual.QuadPart;
+		return true;
+	}
+
+	HRESULT ReadInternal(BYTE* pb, ULONG cb, ULONG* pcbRead)
+	{
+		if (!pcbRead) return E_POINTER;
+		*pcbRead = 0;
+		if (cb == 0) return S_OK;
+		if (!pb) return E_POINTER;
+
+		EnterCriticalSection(&m_cs);
+		if (m_closed || m_file == INVALID_HANDLE_VALUE) {
+			LeaveCriticalSection(&m_cs);
+			return E_HANDLE;
+		}
+
+		ULONG total = 0;
+		HRESULT hr = S_OK;
+		while (total < cb && m_pos < m_size) {
+			// 1) Serve from 512 KB read-ahead buffer if hit
+			if (m_bufLen > 0 && m_pos >= m_bufStart && m_pos < m_bufStart + (uint64_t)m_bufLen) {
+				size_t off = (size_t)(m_pos - m_bufStart);
+				size_t avail = (size_t)m_bufLen - off;
+				size_t want = (size_t)(cb - total);
+				size_t take = (want < avail) ? want : avail;
+				memcpy(pb + total, m_buf.data() + off, take);
+				total += (ULONG)take;
+				m_pos += (uint64_t)take;
+				continue;
+			}
+
+			// 2) Large read bypasses buffer directly into caller memory
+			ULONG rem = cb - total;
+			if ((size_t)rem >= m_buf.size()) {
+				uint64_t fileRem = m_size - m_pos;
+				DWORD want = (fileRem < (uint64_t)rem) ? (DWORD)fileRem : (DWORD)rem;
+				if (!EnsureFilePosLocked(m_pos)) {
+					if (total == 0) hr = HRESULT_FROM_WIN32(GetLastError());
+					break;
+				}
+				DWORD got = 0;
+				if (!ReadFile(m_file, pb + total, want, &got, nullptr)) {
+					if (total == 0) hr = HRESULT_FROM_WIN32(GetLastError());
+					break;
+				}
+				if (got == 0) break;
+				m_filePos += (uint64_t)got;
+				m_pos += (uint64_t)got;
+				total += (ULONG)got;
+				continue;
+			}
+
+			// 3) Small read / header probe: refill 512 KB aligned down to 64 KB
+			uint64_t readStart = m_pos & kAlignMask;
+			uint64_t fileRem = m_size - readStart;
+			DWORD toRead = (fileRem < (uint64_t)m_buf.size()) ? (DWORD)fileRem : (DWORD)m_buf.size();
+			if (!EnsureFilePosLocked(readStart)) {
+				if (total == 0) hr = HRESULT_FROM_WIN32(GetLastError());
+				break;
+			}
+			DWORD got = 0;
+			if (!ReadFile(m_file, m_buf.data(), toRead, &got, nullptr)) {
+				if (total == 0) hr = HRESULT_FROM_WIN32(GetLastError());
+				break;
+			}
+			if (got == 0) {
+				m_bufLen = 0;
+				break;
+			}
+			m_filePos += (uint64_t)got;
+			m_bufStart = readStart;
+			m_bufLen = got;
+			if (m_pos >= m_bufStart + (uint64_t)m_bufLen) {
+				m_bufLen = 0;
+				break;
+			}
+		}
+
+		*pcbRead = total;
+		LeaveCriticalSection(&m_cs);
+		return hr;
+	}
+
+	std::atomic<LONG> m_refCount{1};
+	CRITICAL_SECTION m_cs;
+	HANDLE m_file = INVALID_HANDLE_VALUE;
+	uint64_t m_size = 0;
+	uint64_t m_pos = 0;
+	uint64_t m_filePos = 0;
+	uint64_t m_bufStart = 0;
+	DWORD m_bufLen = 0;
+	std::vector<uint8_t> m_buf;
+	bool m_closed = false;
+	Microsoft::WRL::ComPtr<IMFAttributes> m_attrs;
+};
+
+StreamingFileByteStream::ReadWorkCallback StreamingFileByteStream::s_readCallback;
+
+static bool OpenStreamingFileByteStream(
+	const std::wstring& wpath,
+	Microsoft::WRL::ComPtr<IMFByteStream>& outStream,
+	std::string& outSrcTag)
+{
+	outStream.Reset();
+	if (!(wpath.size() >= 2 && wpath[1] == L\':\' && wpath.find(L"://") == std::wstring::npos)) {
+		return false;
+	}
+	std::wstring winPath = wpath;
+	for (auto& c : winPath) { if (c == L\'/\') c = L\'\\\\\'; }
+
+	std::string tag = "fromapp_stream";
+	HANDLE hFile = OpenLocalFileHandleForRead(winPath, tag);
+	if (hFile == INVALID_HANDLE_VALUE) return false;
+
+	LARGE_INTEGER li = {};
+	if (!GetFileSizeEx(hFile, &li) || li.QuadPart <= 0) {
+		CloseHandle(hFile);
+		return false;
+	}
+
+	const wchar_t* mime = InferVideoMimeType(winPath);
+	HRESULT hr = StreamingFileByteStream::Create(hFile, (uint64_t)li.QuadPart, winPath, mime, outStream);
+	if (FAILED(hr) || !outStream) {
+		CloseHandle(hFile);
+		return false;
+	}
+	outSrcTag = tag;
+	return true;
 }
 
 static bool OpenVideoRandomAccessStream(const std::wstring& wpath, Windows::Storage::Streams::IRandomAccessStream^& outStream, std::string& outSrcTag)
@@ -1055,6 +1596,7 @@ static void RunSourceReaderWorker(
 	std::string modeName = "none";
 	bool usingNv12 = false;
 
+	bool usedStreamingFile = false;
 	if (hasMemBytes) {
 		try {
 			auto memStream = ref new Windows::Storage::Streams::InMemoryRandomAccessStream();
@@ -1067,10 +1609,15 @@ static void RunSourceReaderWorker(
 		} catch (...) {}
 		std::vector<uint8_t>().swap(memBytes);
 	} else {
-		OpenVideoRandomAccessStream(wpath, winrtStream, srcTag);
+		if (wpath.size() >= 2 && wpath[1] == L\':\' && wpath.find(L"://") == std::wstring::npos) {
+			usedStreamingFile = OpenStreamingFileByteStream(wpath, byteStream, srcTag);
+		}
+		if (!usedStreamingFile) {
+			OpenVideoRandomAccessStream(wpath, winrtStream, srcTag);
+		}
 	}
 
-	if (winrtStream != nullptr) {
+	if (!byteStream && winrtStream != nullptr) {
 		IUnknown* pUnkStream = reinterpret_cast<IUnknown*>(winrtStream);
 		if (FAILED(MFCreateMFByteStreamOnStreamEx(pUnkStream, &byteStream))) {
 			byteStream.Reset();
@@ -1099,11 +1646,30 @@ static void RunSourceReaderWorker(
 
 	// Prefer Hardware D3D11 NV12, automatically fall back to software RGB32/NV12 if needed
 	if (!TryCreateSourceReader(byteStream.Get(), true, reader, usingNv12, modeName)) {
-		PROPVARIANT zero = {};
-		QWORD curPos = 0;
 		byteStream->SetCurrentPosition(0);
-		(void)zero; (void)curPos;
 		TryCreateSourceReader(byteStream.Get(), false, reader, usingNv12, modeName);
+	}
+
+	// Safety fallback: if a container rejects the custom streaming IMFByteStream, retry via WinRT stream
+	if (!reader && usedStreamingFile) {
+		EnterCriticalSection(&self->cs);
+		staleOrClosed = (self->closing || self->loadGeneration != gen);
+		LeaveCriticalSection(&self->cs);
+		if (!staleOrClosed) {
+			byteStream.Reset();
+			winrtStream = nullptr;
+			if (OpenVideoRandomAccessStream(wpath, winrtStream, srcTag) && winrtStream != nullptr) {
+				IUnknown* pUnkStream = reinterpret_cast<IUnknown*>(winrtStream);
+				if (SUCCEEDED(MFCreateMFByteStreamOnStreamEx(pUnkStream, &byteStream)) && byteStream) {
+					if (!TryCreateSourceReader(byteStream.Get(), true, reader, usingNv12, modeName)) {
+						byteStream->SetCurrentPosition(0);
+						TryCreateSourceReader(byteStream.Get(), false, reader, usingNv12, modeName);
+					}
+				} else {
+					byteStream.Reset();
+				}
+			}
+		}
 	}
 
 	if (!reader) {
