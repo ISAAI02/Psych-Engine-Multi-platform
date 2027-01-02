@@ -193,6 +193,7 @@
 		<haxedef name="HXCPP_STACK_LINE" if="CRASH_HANDLER || mobile || winrt" />
 		<haxedef name="HXCPP_STACK_TRACE" if="CRASH_HANDLER || mobile || winrt" />
 		<haxedef name="HXCPP_CATCH_SEGV" if="winrt || ios" />
+		<haxedef name="HXCPP_GC_GENERATIONAL" if="winrt" />
 	</section>
 	
 	<!--Disable deprecated warnings-->

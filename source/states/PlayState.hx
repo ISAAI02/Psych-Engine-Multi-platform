@@ -82,6 +82,11 @@ class PlayState extends MusicBeatState
 	var _vsliceSavedDownScroll:Null<Bool> = null;
 	var _vsliceSavedMiddleScroll:Null<Bool> = null;
 	var _holdingSustainThisFrame:Bool = false;
+	#if winrt
+	static final _emptyArgs:Array<Dynamic> = [];
+	var _scriptElapsedArgs:Array<Dynamic> = [0.0];
+	var _scriptElapsedArgsInUse:Bool = false;
+	#end
 
 	public static var ratingStuff:Array<Dynamic> = [
 		['You Suck!', 0.2], //From 0% to 19%
@@ -1889,7 +1894,11 @@ class PlayState extends MusicBeatState
 			}
 		}
 		else FlxG.camera.followLerp = 0;
+		#if winrt
+		callOnScriptsElapsed('onUpdate', elapsed);
+		#else
 		callOnScripts('onUpdate', [elapsed]);
+		#end
 
 		super.update(elapsed);
 
@@ -2110,7 +2119,11 @@ class PlayState extends MusicBeatState
 		#end
 
 		setOnScripts('botPlay', cpuControlled);
+		#if winrt
+		callOnScriptsElapsed('onUpdatePost', elapsed);
+		#else
 		callOnScripts('onUpdatePost', [elapsed]);
+		#end
 	}
 
 	// Health icon updaters
@@ -3742,7 +3755,32 @@ class PlayState extends MusicBeatState
 	}
 	#end
 
+	#if winrt
+	function callOnScriptsElapsed(funcToCall:String, elapsed:Float):Void {
+		if (!_scriptElapsedArgsInUse) {
+			_scriptElapsedArgsInUse = true;
+			_scriptElapsedArgs[0] = elapsed;
+			try {
+				callOnScripts(funcToCall, _scriptElapsedArgs);
+			} catch (e:Dynamic) {
+				_scriptElapsedArgsInUse = false;
+				throw e;
+			}
+			_scriptElapsedArgsInUse = false;
+		} else {
+			callOnScripts(funcToCall, [elapsed]);
+		}
+	}
+	#end
+
 	public function callOnScripts(funcToCall:String, args:Array<Dynamic> = null, ignoreStops = false, exclusions:Array<String> = null, excludeValues:Array<Dynamic> = null):Dynamic {
+		#if winrt
+		if (args == null) args = _emptyArgs;
+		var result:Dynamic = callOnLuas(funcToCall, args, ignoreStops, exclusions, excludeValues);
+		final isExcl:Bool = (excludeValues != null) ? excludeValues.contains(result) : (result == LuaUtils.Function_Continue);
+		if (result == null || isExcl) result = callOnHScript(funcToCall, args, ignoreStops, exclusions, excludeValues);
+		return result;
+		#else
 		var returnVal:Dynamic = LuaUtils.Function_Continue;
 		if(args == null) args = [];
 		if(exclusions == null) exclusions = [];
@@ -3751,11 +3789,49 @@ class PlayState extends MusicBeatState
 		var result:Dynamic = callOnLuas(funcToCall, args, ignoreStops, exclusions, excludeValues);
 		if(result == null || excludeValues.contains(result)) result = callOnHScript(funcToCall, args, ignoreStops, exclusions, excludeValues);
 		return result;
+		#end
 	}
 
 	public function callOnLuas(funcToCall:String, args:Array<Dynamic> = null, ignoreStops = false, exclusions:Array<String> = null, excludeValues:Array<Dynamic> = null):Dynamic {
 		var returnVal:Dynamic = LuaUtils.Function_Continue;
 		#if LUA_ALLOWED
+		#if winrt
+		if (args == null) args = _emptyArgs;
+		var arr:Array<FunkinLua> = null;
+		for (script in luaArray)
+		{
+			if(script.closed)
+			{
+				if (arr == null) arr = [];
+				arr.push(script);
+				continue;
+			}
+
+			if(exclusions != null && exclusions.contains(script.scriptName))
+				continue;
+
+			var myValue:Dynamic = script.call(funcToCall, args);
+			final myExcl:Bool = (excludeValues != null) ? excludeValues.contains(myValue) : (myValue == LuaUtils.Function_Continue);
+			if((myValue == LuaUtils.Function_StopLua || myValue == LuaUtils.Function_StopAll) && !myExcl && !ignoreStops)
+			{
+				returnVal = myValue;
+				break;
+			}
+
+			if(myValue != null && !myExcl)
+				returnVal = myValue;
+
+			if(script.closed)
+			{
+				if (arr == null) arr = [];
+				arr.push(script);
+			}
+		}
+
+		if(arr != null)
+			for (script in arr)
+				luaArray.remove(script);
+		#else
 		if(args == null) args = [];
 		if(exclusions == null) exclusions = [];
 		if(excludeValues == null) excludeValues = [LuaUtils.Function_Continue];
@@ -3789,6 +3865,7 @@ class PlayState extends MusicBeatState
 			for (script in arr)
 				luaArray.remove(script);
 		#end
+		#end
 		return returnVal;
 	}
 
@@ -3796,6 +3873,34 @@ class PlayState extends MusicBeatState
 		var returnVal:Dynamic = LuaUtils.Function_Continue;
 
 		#if HSCRIPT_ALLOWED
+		#if winrt
+		var len:Int = hscriptArray.length;
+		if (len < 1)
+			return returnVal;
+
+		for(script in hscriptArray)
+		{
+			@:privateAccess
+			if(script == null || !script.exists(funcToCall) || (exclusions != null && exclusions.contains(script.origin)))
+				continue;
+
+			var callValue = script.call(funcToCall, args);
+			if(callValue != null)
+			{
+				var myValue:Dynamic = callValue.returnValue;
+				final myExcl:Bool = (myValue == LuaUtils.Function_Continue) || (excludeValues != null && excludeValues.contains(myValue));
+
+				if((myValue == LuaUtils.Function_StopHScript || myValue == LuaUtils.Function_StopAll) && !myExcl && !ignoreStops)
+				{
+					returnVal = myValue;
+					break;
+				}
+
+				if(myValue != null && !myExcl)
+					returnVal = myValue;
+			}
+		}
+		#else
 		if(exclusions == null) exclusions = new Array();
 		if(excludeValues == null) excludeValues = new Array();
 		excludeValues.push(LuaUtils.Function_Continue);
@@ -3826,21 +3931,26 @@ class PlayState extends MusicBeatState
 			}
 		}
 		#end
+		#end
 
 		return returnVal;
 	}
 
 	public function setOnScripts(variable:String, arg:Dynamic, exclusions:Array<String> = null) {
+		#if !winrt
 		if(exclusions == null) exclusions = [];
+		#end
 		setOnLuas(variable, arg, exclusions);
 		setOnHScript(variable, arg, exclusions);
 	}
 
 	public function setOnLuas(variable:String, arg:Dynamic, exclusions:Array<String> = null) {
 		#if LUA_ALLOWED
+		#if !winrt
 		if(exclusions == null) exclusions = [];
+		#end
 		for (script in luaArray) {
-			if(exclusions.contains(script.scriptName))
+			if(exclusions != null && exclusions.contains(script.scriptName))
 				continue;
 
 			script.set(variable, arg);
@@ -3850,9 +3960,11 @@ class PlayState extends MusicBeatState
 
 	public function setOnHScript(variable:String, arg:Dynamic, exclusions:Array<String> = null) {
 		#if HSCRIPT_ALLOWED
+		#if !winrt
 		if(exclusions == null) exclusions = [];
+		#end
 		for (script in hscriptArray) {
-			if(exclusions.contains(script.origin))
+			if(exclusions != null && exclusions.contains(script.origin))
 				continue;
 
 			script.set(variable, arg);
