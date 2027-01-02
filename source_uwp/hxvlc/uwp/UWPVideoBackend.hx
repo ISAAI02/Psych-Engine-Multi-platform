@@ -478,6 +478,7 @@ class StreamingFileByteStream final : public IMFByteStream, public IMFAttributes
 public:
 	static constexpr size_t kMinBufSize = 128u * 1024u;
 	static constexpr size_t kBufSize = 512u * 1024u;
+	static constexpr size_t kLruSlots = 4u;
 	static constexpr uint64_t kAlignMask = ~((uint64_t)65535ULL);
 
 	static HRESULT Create(
@@ -730,6 +731,10 @@ public:
 			m_file = INVALID_HANDLE_VALUE;
 		}
 		m_bufLen = 0;
+		for (size_t i = 0; i < kLruSlots; ++i) {
+			m_lru[i].len = 0;
+			m_lru[i].tick = 0;
+		}
 		LeaveCriticalSection(&m_cs);
 		return S_OK;
 	}
@@ -844,9 +849,58 @@ private:
 		DeleteCriticalSection(&m_cs);
 	}
 
+	bool IsPosInCacheLocked(uint64_t target) const
+	{
+		if (m_bufLen > 0 && target >= m_bufStart && target < m_bufStart + (uint64_t)m_bufLen) {
+			return true;
+		}
+		for (size_t i = 0; i < kLruSlots; ++i) {
+			if (m_lru[i].len > 0 && target >= m_lru[i].start && target < m_lru[i].start + (uint64_t)m_lru[i].len) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	void SaveActiveBufToLruLocked()
+	{
+		if (m_bufLen == 0 || (size_t)m_bufLen > kMinBufSize) return;
+		size_t dstIdx = kLruSlots;
+		size_t emptyIdx = kLruSlots;
+		uint64_t oldestTick = UINT64_MAX;
+		size_t oldestIdx = 0;
+		for (size_t i = 0; i < kLruSlots; ++i) {
+			if (m_lru[i].len > 0 && m_lru[i].start == m_bufStart) {
+				dstIdx = i;
+				break;
+			}
+			if (m_lru[i].len == 0) {
+				if (emptyIdx == kLruSlots) emptyIdx = i;
+			} else if (m_lru[i].tick < oldestTick) {
+				oldestTick = m_lru[i].tick;
+				oldestIdx = i;
+			}
+		}
+		if (dstIdx == kLruSlots) {
+			dstIdx = (emptyIdx != kLruSlots) ? emptyIdx : oldestIdx;
+		}
+		LruSlot& slot = m_lru[dstIdx];
+		if (slot.len > 0 && slot.start == m_bufStart && slot.len >= m_bufLen) {
+			slot.tick = ++m_lruTick;
+			return;
+		}
+		if (slot.data.size() < kMinBufSize) {
+			slot.data.resize(kMinBufSize);
+		}
+		memcpy(slot.data.data(), m_buf.data(), (size_t)m_bufLen);
+		slot.start = m_bufStart;
+		slot.len = m_bufLen;
+		slot.tick = ++m_lruTick;
+	}
+
 	void ResetAdaptiveIfOutsideBufLocked(uint64_t target)
 	{
-		if (m_bufLen == 0 || target < m_bufStart || target >= m_bufStart + (uint64_t)m_bufLen) {
+		if (!IsPosInCacheLocked(target)) {
 			m_seqRefills = 0;
 			m_activeReadSize = kMinBufSize;
 		}
@@ -880,7 +934,7 @@ private:
 		HRESULT hr = S_OK;
 		m_readCount.fetch_add(1, std::memory_order_relaxed);
 		while (total < cb && m_pos < m_size) {
-			// 1) Serve from 512 KB read-ahead buffer if hit
+			// 1) Serve from active read-ahead buffer if hit
 			if (m_bufLen > 0 && m_pos >= m_bufStart && m_pos < m_bufStart + (uint64_t)m_bufLen) {
 				m_bufHits.fetch_add(1, std::memory_order_relaxed);
 				size_t off = (size_t)(m_pos - m_bufStart);
@@ -888,6 +942,30 @@ private:
 				size_t want = (size_t)(cb - total);
 				size_t take = (want < avail) ? want : avail;
 				memcpy(pb + total, m_buf.data() + off, take);
+				total += (ULONG)take;
+				m_pos += (uint64_t)take;
+				continue;
+			}
+
+			// 1b) Serve from 4x128 KB LRU probe cache (keeps ftyp/moov/index blocks across seeks)
+			size_t bestLru = kLruSlots;
+			size_t bestAvail = 0;
+			for (size_t i = 0; i < kLruSlots; ++i) {
+				if (m_lru[i].len > 0 && m_pos >= m_lru[i].start && m_pos < m_lru[i].start + (uint64_t)m_lru[i].len) {
+					size_t avail = (size_t)m_lru[i].len - (size_t)(m_pos - m_lru[i].start);
+					if (avail > bestAvail) {
+						bestAvail = avail;
+						bestLru = i;
+					}
+				}
+			}
+			if (bestLru < kLruSlots) {
+				m_bufHits.fetch_add(1, std::memory_order_relaxed);
+				m_lru[bestLru].tick = ++m_lruTick;
+				size_t off = (size_t)(m_pos - m_lru[bestLru].start);
+				size_t want = (size_t)(cb - total);
+				size_t take = (want < bestAvail) ? want : bestAvail;
+				memcpy(pb + total, m_lru[bestLru].data.data() + off, take);
 				total += (ULONG)take;
 				m_pos += (uint64_t)take;
 				continue;
@@ -933,6 +1011,8 @@ private:
 				if (total == 0) hr = HRESULT_FROM_WIN32(GetLastError());
 				break;
 			}
+			// Preserve 128 KB probe blocks before refilling the active buffer
+			SaveActiveBufToLruLocked();
 			DWORD got = 0;
 			if (!ReadFile(m_file, m_buf.data(), toRead, &got, nullptr)) {
 				if (total == 0) hr = HRESULT_FROM_WIN32(GetLastError());
@@ -979,6 +1059,14 @@ private:
 	uint32_t m_seqRefills = 0;
 	uint64_t m_lastBufEnd = 0;
 	bool m_hasLastBuf = false;
+	struct LruSlot {
+		uint64_t start = 0;
+		DWORD len = 0;
+		uint64_t tick = 0;
+		std::vector<uint8_t> data;
+	};
+	LruSlot m_lru[kLruSlots];
+	uint64_t m_lruTick = 0;
 	std::vector<uint8_t> m_buf;
 	bool m_closed = false;
 	Microsoft::WRL::ComPtr<IMFAttributes> m_attrs;
@@ -1225,8 +1313,48 @@ struct PlayerSlot {
 	std::atomic<int64_t> cachedPosMsAtomic{0};
 	std::atomic<bool> wantSwapRB{false};
 
-	std::vector<uint8_t> pixelBuf[2];
-	std::vector<uint8_t> pumpBuf;
+	struct RawFrameBuf {
+		std::unique_ptr<uint8_t[]> ptr;
+		size_t len = 0;
+
+		uint8_t* data() noexcept { return ptr.get(); }
+		const uint8_t* data() const noexcept { return ptr.get(); }
+		size_t size() const noexcept { return len; }
+		bool empty() const noexcept { return len == 0 || !ptr; }
+
+		bool resizeNoInit(size_t byteCount) noexcept {
+			if (len == byteCount && (byteCount == 0 || ptr)) return true;
+			if (byteCount == 0) {
+				ptr.reset();
+				len = 0;
+				return true;
+			}
+			std::unique_ptr<uint8_t[]> next(new (std::nothrow) uint8_t[byteCount]);
+			if (!next) {
+				ptr.reset();
+				len = 0;
+				return false;
+			}
+			ptr.swap(next);
+			len = byteCount;
+			return true;
+		}
+
+		void clear() noexcept {
+			ptr.reset();
+			len = 0;
+		}
+
+		void swap(RawFrameBuf& other) noexcept {
+			ptr.swap(other.ptr);
+			const size_t tmp = len;
+			len = other.len;
+			other.len = tmp;
+		}
+	};
+
+	RawFrameBuf pixelBuf[2];
+	RawFrameBuf pumpBuf;
 	bool bufSwapRB[2] = { false, false };
 	int frontBuf = 0;
 
@@ -1351,7 +1479,7 @@ struct PlayerSlot {
 	{
 		EnsureResizeMaps(cropX, cropY, cropW, cropH, outW, outH);
 		const size_t needed = (size_t)outW * (size_t)outH * 4u;
-		if (pumpBuf.size() != needed) pumpBuf.resize(needed);
+		if (!pumpBuf.resizeNoInit(needed)) return;
 
 		const int cR = isBt709 ? 459 : 409;
 		const int cGU = isBt709 ? 55 : 100;
@@ -1403,7 +1531,7 @@ struct PlayerSlot {
 	{
 		EnsureResizeMaps(cropX, cropY, cropW, cropH, outW, outH);
 		const size_t needed = (size_t)outW * (size_t)outH * 4u;
-		if (pumpBuf.size() != needed) pumpBuf.resize(needed);
+		if (!pumpBuf.resizeNoInit(needed)) return;
 
 		const bool bottomUp = (stride < 0);
 		const size_t absStride = bottomUp ? (size_t)(-stride) : (size_t)stride;
@@ -1453,9 +1581,9 @@ struct PlayerSlot {
 		size_t byteCount = (size_t)outW * (size_t)outH * 4u;
 		hasNewFrameAtomic.store(false, std::memory_order_release);
 		EnterCriticalSection(&bufLock);
-		pixelBuf[0].assign(byteCount, 0);
-		pixelBuf[1].assign(byteCount, 0);
-		if (pumpBuf.size() != byteCount) pumpBuf.assign(byteCount, 0);
+		pixelBuf[0].resizeNoInit(byteCount);
+		pixelBuf[1].resizeNoInit(byteCount);
+		pumpBuf.resizeNoInit(byteCount);
 		frontBuf = 0;
 		bufSwapRB[0] = false;
 		bufSwapRB[1] = false;
@@ -2486,8 +2614,8 @@ static void DestroySlot(int id)
 	slot->failedPendingAtomic.store(false, std::memory_order_release);
 	EnterCriticalSection(&slot->bufLock);
 	slot->hasNewFrame = false;
-	std::vector<uint8_t>().swap(slot->pixelBuf[0]);
-	std::vector<uint8_t>().swap(slot->pixelBuf[1]);
+	slot->pixelBuf[0].clear();
+	slot->pixelBuf[1].clear();
 	LeaveCriticalSection(&slot->bufLock);
 
 	if (slot->wakeEvent != nullptr) {
