@@ -2158,6 +2158,9 @@ class PlayState extends MusicBeatState
 		persistentUpdate = false;
 		persistentDraw = true;
 		paused = true;
+		#if winrt
+		backend.XboxPerfProbe.flushLogs(false);
+		#end
 
 		if(FlxG.sound.music != null) {
 			FlxG.sound.music.pause();
@@ -2236,6 +2239,9 @@ class PlayState extends MusicBeatState
 				paused = true;
 				canResync = false;
 				canPause = false;
+				#if winrt
+				backend.XboxPerfProbe.flushLogs(false);
+				#end
 				#if VIDEOS_ALLOWED
 				if(videoCutscene != null)
 				{
@@ -2686,6 +2692,9 @@ class PlayState extends MusicBeatState
 			if(ret != LuaUtils.Function_Stop && !transitioning)
 		{
 			isExiting = true;
+			#if winrt
+			backend.XboxPerfProbe.flushLogs(false);
+			#end
 			#if (mobile || winrt)
 			shutdownThread = true;
 			#end
@@ -3481,6 +3490,9 @@ class PlayState extends MusicBeatState
 
 	override function destroy() {
 		isExiting = true;
+		#if winrt
+		backend.XboxPerfProbe.flushLogs(false);
+		#end
 		#if (mobile || winrt)
 		shutdownThread = true;
 		#end

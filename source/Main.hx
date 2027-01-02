@@ -227,10 +227,18 @@ class Main extends Sprite
 			Application.current.window.onFocusOut.add(function()
 			{
 				HapticUtil.stop(false);
+				backend.XboxPerfProbe.flushLogs(false);
+				#if (VIDEOS_ALLOWED && hxvlc)
+				hxvlc.uwp.UWPVideoBackend.flushLogs(false);
+				#end
 			});
 			Application.current.window.onClose.add(function()
 			{
 				HapticUtil.stop(true);
+				backend.XboxPerfProbe.flushLogs(true);
+				#if (VIDEOS_ALLOWED && hxvlc)
+				hxvlc.uwp.UWPVideoBackend.flushLogs(true);
+				#end
 				backend.XboxFtpServer.stop();
 				StorageUtil.clearUSBModsCacheOnExit();
 			});

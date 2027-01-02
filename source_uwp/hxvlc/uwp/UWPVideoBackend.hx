@@ -59,6 +59,7 @@ static CRITICAL_SECTION g_d3dLock;
 static CRITICAL_SECTION g_mapLock;
 static CRITICAL_SECTION g_audioLock;
 static CRITICAL_SECTION g_logLock;
+static CRITICAL_SECTION g_logFlushLock;
 
 static Microsoft::WRL::ComPtr<ID3D11Device> g_d3dDevice;
 static Microsoft::WRL::ComPtr<ID3D11DeviceContext> g_d3dContext;
@@ -250,23 +251,33 @@ static std::wstring ResolveVideoLogPath()
 
 static void FlushVideoLogQueue()
 {
+	EnterCriticalSection(&g_logFlushLock);
 	std::deque<std::string> batch;
 	EnterCriticalSection(&g_logLock);
 	if (!g_logQueue.empty()) {
 		batch.swap(g_logQueue);
 	}
 	LeaveCriticalSection(&g_logLock);
-	if (batch.empty()) return;
+	if (batch.empty()) {
+		LeaveCriticalSection(&g_logFlushLock);
+		return;
+	}
 
 	std::wstring path = ResolveVideoLogPath();
-	if (path.empty()) return;
+	if (path.empty()) {
+		LeaveCriticalSection(&g_logFlushLock);
+		return;
+	}
 
 	CREATEFILE2_EXTENDED_PARAMETERS ext = {};
 	ext.dwSize = sizeof(ext);
 	ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
 	ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
 	HANDLE h = CreateFile2FromAppW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS, &ext);
-	if (h == INVALID_HANDLE_VALUE) return;
+	if (h == INVALID_HANDLE_VALUE) {
+		LeaveCriticalSection(&g_logFlushLock);
+		return;
+	}
 
 	LARGE_INTEGER zero = {};
 	SetFilePointerEx(h, zero, nullptr, FILE_END);
@@ -279,11 +290,13 @@ static void FlushVideoLogQueue()
 	DWORD written = 0;
 	WriteFile(h, combined.data(), (DWORD)combined.size(), &written, nullptr);
 	CloseHandle(h);
+	LeaveCriticalSection(&g_logFlushLock);
 }
 
 static BOOL CALLBACK InitLogCallback(PINIT_ONCE, PVOID, PVOID*)
 {
 	InitializeCriticalSection(&g_logLock);
+	InitializeCriticalSection(&g_logFlushLock);
 	g_logEvent = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
 	g_logStartTick = GetTickCount64();
 	return TRUE;
@@ -298,13 +311,23 @@ static void EnsureLogWorker()
 			RoInitialize(RO_INIT_MULTITHREADED);
 			for (;;) {
 				if (g_logEvent != nullptr) {
-					WaitForSingleObjectEx(g_logEvent, 500, FALSE);
+					WaitForSingleObjectEx(g_logEvent, INFINITE, FALSE);
 				} else {
-					Sleep(500);
+					Sleep(2000);
 				}
 				FlushVideoLogQueue();
 			}
 		}).detach();
+	}
+}
+
+static void FlushVideoLogs(bool sync)
+{
+	InitOnceExecuteOnce(&g_logOnce, InitLogCallback, nullptr, nullptr);
+	if (sync) {
+		FlushVideoLogQueue();
+	} else if (g_logEvent != nullptr) {
+		SetEvent(g_logEvent);
 	}
 }
 
@@ -317,14 +340,16 @@ static void VideoLogLine(int slotId, const char* msg, bool flushSoon = false)
 	snprintf(prefix, sizeof(prefix), "[+%llums] [id=%d] ", (unsigned long long)relMs, slotId);
 	std::string line = std::string(prefix) + msg;
 
+	size_t qSize = 0;
 	EnterCriticalSection(&g_logLock);
-	if (g_logQueue.size() >= 2048) {
+	if (g_logQueue.size() >= 8192) {
 		g_logQueue.pop_front();
 	}
 	g_logQueue.push_back(std::move(line));
+	qSize = g_logQueue.size();
 	LeaveCriticalSection(&g_logLock);
 
-	if (flushSoon && g_logEvent != nullptr) {
+	if ((flushSoon || qSize >= 7680) && g_logEvent != nullptr) {
 		SetEvent(g_logEvent);
 	}
 }
@@ -1704,7 +1729,7 @@ static void RunSourceReaderWorker(
 		snprintf(lbuf, sizeof(lbuf), "OPEN_STREAM src=%s stream=%d ok=%d openStreamMs=%llu size=%llu",
 			srcTag.c_str(), usedStreamingFile ? 1 : 0, byteStream ? 1 : 0,
 			(unsigned long long)openStreamMs, (unsigned long long)streamFileSize);
-		VideoLogLine(self->logId, lbuf, true);
+		VideoLogLine(self->logId, lbuf);
 	}
 
 	bool staleOrClosed = false;
@@ -1770,7 +1795,7 @@ static void RunSourceReaderWorker(
 		snprintf(lbuf, sizeof(lbuf), "SR_CREATE mode=%s src=%s hwMs=%llu swMs=%llu fallback=%d",
 			modeName.c_str(), srcTag.c_str(), (unsigned long long)hwMs, (unsigned long long)swMs,
 			usedFallbackFromStream ? 1 : 0);
-		VideoLogLine(self->logId, lbuf, true);
+		VideoLogLine(self->logId, lbuf);
 	}
 
 	if (!reader) {
@@ -2247,7 +2272,7 @@ static void RunSourceReaderWorker(
 							(long long)pendingVideoPtsMs,
 							(unsigned long long)sR, (unsigned long long)sH, (unsigned long long)sM,
 							(unsigned long long)sD, (unsigned long long)sS, (unsigned long long)sB);
-						VideoLogLine(self->logId, lbuf, true);
+						VideoLogLine(self->logId, lbuf);
 					}
 				}
 				pendingVideo.Reset();
@@ -2301,7 +2326,7 @@ static void RunSourceReaderWorker(
 						tConv1 - tConv0, (long long)pendingVideoPtsMs,
 						(unsigned long long)sR, (unsigned long long)sH, (unsigned long long)sM,
 						(unsigned long long)sD, (unsigned long long)sS, (unsigned long long)sB);
-					VideoLogLine(self->logId, lbuf, true);
+					VideoLogLine(self->logId, lbuf);
 				}
 			}
 			pendingVideo.Reset();
@@ -2402,7 +2427,7 @@ static void WarmupH264DecoderOnce()
 		char lbuf[128] = {};
 		snprintf(lbuf, sizeof(lbuf), "WARMUP_H264 ms=%llu sr=%d hwCount=%u activated=%d",
 			(unsigned long long)(GetTickCount64() - t0), srOk, (unsigned int)hwCount, activated);
-		VideoLogLine(0, lbuf, true);
+		VideoLogLine(0, lbuf);
 	}
 }
 
@@ -2930,5 +2955,10 @@ class UWPVideoBackend
 		LeaveCriticalSection(&slot->cs);
 	')
 	public static function setVolume(id:Int, vol:Float):Void {}
+
+	@:functionCode('
+		hxvlc_uwp_native::FlushVideoLogs(sync);
+	')
+	public static function flushLogs(sync:Bool = false):Void {}
 }
 #end

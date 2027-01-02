@@ -1382,10 +1382,10 @@ if (Test-Path $oalBindingsCpp) {
 $sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
 if (Test-Path $sdlWinrtAppCpp) {
     $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
-    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V9")) {
+    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V10")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/lib/sdl/src/core/winrt/SDL_winrtapp_direct3d.cpp"
-            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V9 patch"
+            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V10 patch"
             $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
         }
     }
@@ -1422,7 +1422,7 @@ if (Test-Path $sdlWinrtAppCpp) {
         $appModified = $true
     }
 
-    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V9")) {
+    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V10")) {
         $appText = $appText.Replace(
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }",
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);`r`n#if NTDDI_VERSION >= NTDDI_WIN10`r`n            WINRT_OnWindowActiveState(1, (int)args->WindowActivationState);`r`n#endif"
@@ -1453,7 +1453,7 @@ m_windowVisible = args->Visible;
         $appText = $appText.Replace($visHookOld, $visHookNew.Trim())
 
         $hdmi120V6Run = @'
-/* PSYCH_UWP_HDMI_120HZ_V9 */
+/* PSYCH_UWP_HDMI_120HZ_V10 */
 #if NTDDI_VERSION >= NTDDI_WIN10
 #include <dxgi1_2.h>
 #include <dxgi1_5.h>
@@ -1477,6 +1477,7 @@ volatile int WINRT_ConfirmedHdmiHz = 0;
 #if NTDDI_VERSION >= NTDDI_WIN10
 static INIT_ONCE g_fpsLogOnce = INIT_ONCE_STATIC_INIT;
 static CRITICAL_SECTION g_fpsLogLock;
+static CRITICAL_SECTION g_fpsLogFlushLock;
 static HANDLE g_fpsLogEvent = nullptr;
 static std::deque<std::string> g_fpsLogQueue;
 static std::atomic<bool> g_fpsLogThreadStarted{false};
@@ -1522,23 +1523,33 @@ static std::wstring WINRT_ResolveFpsLogPath()
 
 static void WINRT_FlushFpsLogQueue()
 {
+    EnterCriticalSection(&g_fpsLogFlushLock);
     std::deque<std::string> batch;
     EnterCriticalSection(&g_fpsLogLock);
     if (!g_fpsLogQueue.empty()) {
         batch.swap(g_fpsLogQueue);
     }
     LeaveCriticalSection(&g_fpsLogLock);
-    if (batch.empty()) return;
+    if (batch.empty()) {
+        LeaveCriticalSection(&g_fpsLogFlushLock);
+        return;
+    }
 
     std::wstring path = WINRT_ResolveFpsLogPath();
-    if (path.empty()) return;
+    if (path.empty()) {
+        LeaveCriticalSection(&g_fpsLogFlushLock);
+        return;
+    }
 
     CREATEFILE2_EXTENDED_PARAMETERS ext = {};
     ext.dwSize = sizeof(ext);
     ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
     ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
     HANDLE h = CreateFile2FromAppW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, OPEN_ALWAYS, &ext);
-    if (h == INVALID_HANDLE_VALUE) return;
+    if (h == INVALID_HANDLE_VALUE) {
+        LeaveCriticalSection(&g_fpsLogFlushLock);
+        return;
+    }
 
     LARGE_INTEGER zero = {};
     SetFilePointerEx(h, zero, nullptr, FILE_END);
@@ -1551,11 +1562,13 @@ static void WINRT_FlushFpsLogQueue()
     DWORD written = 0;
     WriteFile(h, combined.data(), (DWORD)combined.size(), &written, nullptr);
     CloseHandle(h);
+    LeaveCriticalSection(&g_fpsLogFlushLock);
 }
 
 static BOOL CALLBACK WINRT_InitFpsLogCb(PINIT_ONCE, PVOID, PVOID*)
 {
     InitializeCriticalSection(&g_fpsLogLock);
+    InitializeCriticalSection(&g_fpsLogFlushLock);
     g_fpsLogEvent = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
     g_fpsLogStartTick = GetTickCount64();
     return TRUE;
@@ -1570,9 +1583,9 @@ static void WINRT_EnsureFpsLogWorker()
             RoInitialize(RO_INIT_MULTITHREADED);
             for (;;) {
                 if (g_fpsLogEvent != nullptr) {
-                    WaitForSingleObjectEx(g_fpsLogEvent, 1000, FALSE);
+                    WaitForSingleObjectEx(g_fpsLogEvent, INFINITE, FALSE);
                 } else {
-                    Sleep(1000);
+                    Sleep(2000);
                 }
                 WINRT_FlushFpsLogQueue();
             }
@@ -1589,12 +1602,18 @@ extern "C" void WINRT_FpsLogLine(const char* msg)
     snprintf(prefix, sizeof(prefix), "[+%llums] ", (unsigned long long)relMs);
     std::string line = std::string(prefix) + msg;
 
+    size_t qSize = 0;
     EnterCriticalSection(&g_fpsLogLock);
-    if (g_fpsLogQueue.size() >= 2048) {
+    if (g_fpsLogQueue.size() >= 16384) {
         g_fpsLogQueue.pop_front();
     }
     g_fpsLogQueue.push_back(std::move(line));
+    qSize = g_fpsLogQueue.size();
     LeaveCriticalSection(&g_fpsLogLock);
+
+    if (qSize >= 15360 && g_fpsLogEvent != nullptr) {
+        SetEvent(g_fpsLogEvent);
+    }
 }
 
 extern "C" void WINRT_FpsLogFlush()
@@ -1603,6 +1622,12 @@ extern "C" void WINRT_FpsLogFlush()
     if (g_fpsLogEvent != nullptr) {
         SetEvent(g_fpsLogEvent);
     }
+}
+
+extern "C" void WINRT_FpsLogFlushSync()
+{
+    InitOnceExecuteOnce(&g_fpsLogOnce, WINRT_InitFpsLogCb, nullptr, nullptr);
+    WINRT_FlushFpsLogQueue();
 }
 
 static void WINRT_FpsLogf(const char* fmt, ...)
@@ -2224,6 +2249,7 @@ static void WINRT_InstallDxgiHooks()
 #else
 extern "C" void WINRT_FpsLogLine(const char*) {}
 extern "C" void WINRT_FpsLogFlush() {}
+extern "C" void WINRT_FpsLogFlushSync() {}
 extern "C" void WINRT_RequestRefreshRateEx(int, int) {}
 extern "C" void WINRT_RequestRefreshRateAsync(int) {}
 extern "C" int WINRT_GetConfirmedHdmiHz() { return 0; }
@@ -2245,7 +2271,7 @@ void SDL_WinRTApp::Run()
 '@
         $newAppText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V6Run.Trim(), 1)
         if ($newAppText -eq $appText) {
-            throw "[Patch Failed] Could not inject PSYCH_UWP_HDMI_120HZ_V9 into SDL_WinRTApp::Run()"
+            throw "[Patch Failed] Could not inject PSYCH_UWP_HDMI_120HZ_V10 into SDL_WinRTApp::Run()"
         }
         $appText = $newAppText
 
@@ -2265,11 +2291,11 @@ SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);
     }
 
     if ($appModified) {
-        if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V9") -or -not $appText.Contains("WINRT_OnVisibilityState") -or -not $appText.Contains("WINRT_OnWindowActiveState") -or -not $appText.Contains("WINRT_InstallDxgiHooks")) {
-            throw "[Patch Failed] Incomplete V9 injection in $sdlWinrtAppCpp"
+        if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V10") -or -not $appText.Contains("WINRT_OnVisibilityState") -or -not $appText.Contains("WINRT_OnWindowActiveState") -or -not $appText.Contains("WINRT_InstallDxgiHooks")) {
+            throw "[Patch Failed] Incomplete V10 injection in $sdlWinrtAppCpp"
         }
         [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + V9 DXGI FLIP_DISCARD(5) hook + async xbox_fps_debug.log"
+        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + V10 DXGI FLIP_DISCARD(5) hook + RAM-buffered xbox_fps_debug.log"
     }
 }
 
@@ -2308,14 +2334,14 @@ WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V12")) {
+    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V13")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLApplication.cpp"
-            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V12 patch"
+            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V13 patch"
             $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
         }
     }
-    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V12")) {
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V13")) {
         $winrtHeaderInject = @'
 #include <system/System.h>
 #ifdef HX_WINRT
@@ -2478,7 +2504,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 	}
 }
 #endif
-/* PSYCH_UWP_QPC_120_V12 */
+/* PSYCH_UWP_QPC_120_V13 */
 '@
         if (-not $sdlAppText.Contains("#include <system/System.h>")) {
             throw "[Patch Failed] Could not find #include <system/System.h> in $sdlAppCpp"
@@ -2784,7 +2810,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 						sp.pollMs, sp.updMs, sp.renMs, sp.flipMs, outMs, sp.deltaInt);
 					WINRT_FpsLogLine (pbuf);
 				}
-				WINRT_FpsLogFlush ();
+				/* Buffered in RAM; flushed on pause, song end, exit, or app close */
 
 				statStart = tFrameEnd;
 				statFrames = 0;
@@ -2809,11 +2835,11 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
             throw "[Patch Failed] Could not patch SDLApplication::Update in $sdlAppCpp"
         }
         $sdlAppText = $newSdlAppText
-        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V12") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain")) {
-            throw "[Patch Failed] Incomplete V12 injection in $sdlAppCpp"
+        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V13") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain")) {
+            throw "[Patch Failed] Incomplete V13 injection in $sdlAppCpp"
         }
         [System.IO.File]::WriteAllText($sdlAppCpp, $sdlAppText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlAppCpp -> V12 verified eglSwapInterval(0) + ANGLE latency=3 + anti-burst QPC + async xbox_fps_debug.log"
+        Write-Host "[Patched] $sdlAppCpp -> V13 verified eglSwapInterval(0) + ANGLE latency=3 + anti-burst QPC + RAM-buffered xbox_fps_debug.log"
     }
 }
 

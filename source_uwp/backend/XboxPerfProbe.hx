@@ -12,7 +12,9 @@ import states.PlayState;
  * to the existing async WINRT_FpsLogLine queue (<USB>:/xbox/xbox_fps_debug.log).
  * Zero per-frame allocations and zero disk I/O on the main thread.
  */
-@:cppFileCode('extern "C" void WINRT_FpsLogLine(const char* msg);')
+@:cppFileCode('extern "C" void WINRT_FpsLogLine(const char* msg);
+extern "C" void WINRT_FpsLogFlush();
+extern "C" void WINRT_FpsLogFlushSync();')
 class XboxPerfProbe
 {
 	static var _initialized:Bool = false;
@@ -27,6 +29,9 @@ class XboxPerfProbe
 
 	@:functionCode('if (msg.c_str()) WINRT_FpsLogLine(msg.c_str());')
 	static function logNative(msg:String):Void {}
+
+	@:functionCode('if (sync) WINRT_FpsLogFlushSync(); else WINRT_FpsLogFlush();')
+	public static function flushLogs(sync:Bool = false):Void {}
 
 	public static function init():Void
 	{
