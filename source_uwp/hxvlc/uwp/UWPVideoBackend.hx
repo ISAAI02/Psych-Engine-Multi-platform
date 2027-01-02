@@ -612,7 +612,7 @@ struct PlayerSlot {
 	double rate = 1.0;
 	double volume = 1.0;
 
-	// Diagnostic telemetry
+	// Diagnostic telemetry & main-thread stall watchdog
 	int logId = 0;
 	ULONGLONG loadStartTick = 0;
 	ULONGLONG openTick = 0;
@@ -620,6 +620,9 @@ struct PlayerSlot {
 	std::atomic<ULONGLONG> lastPullTick{0};
 	std::atomic<ULONGLONG> lastPullGapLogTick{0};
 	std::atomic<uint32_t> hbPullCount{0};
+	std::atomic<ULONGLONG> lastMainTick{0};
+	std::atomic<bool> mainTickArmed{false};
+	std::atomic<bool> stallPausedAtomic{false};
 
 	// Conversion LUT coordinate maps (worker-thread only)
 	std::vector<uint32_t> mapSrcX;
@@ -1264,6 +1267,7 @@ static void RunSourceReaderWorker(
 	double baseQpcMs = QpcNowMs();
 	int consecutiveDrops = 0;
 	bool prewarmedFirst = false;
+	bool stallPaused = false;
 
 	// Heartbeat counters
 	ULONGLONG hbStart = GetTickCount64();
@@ -1300,7 +1304,7 @@ static void RunSourceReaderWorker(
 			audioVoice->Stop(0);
 			audioVoice->FlushSourceBuffers();
 			audioStarted = false;
-			if (playing) {
+			if (playing && !stallPaused) {
 				audioVoice->Start(0);
 				audioStarted = true;
 			}
@@ -1334,6 +1338,9 @@ static void RunSourceReaderWorker(
 					if (!playing) {
 						double cur = CurrentClockMs();
 						playing = true;
+						stallPaused = false;
+						self->stallPausedAtomic.store(false, std::memory_order_relaxed);
+						self->lastMainTick.store(GetTickCount64(), std::memory_order_relaxed);
 						ResetClock(cur);
 						if (audioVoice && !audioStarted) {
 							audioVoice->Start(0);
@@ -1345,6 +1352,8 @@ static void RunSourceReaderWorker(
 					if (playing) {
 						double cur = CurrentClockMs();
 						playing = false;
+						stallPaused = false;
+						self->stallPausedAtomic.store(false, std::memory_order_relaxed);
 						ResetClock(cur);
 						if (audioVoice && audioStarted) {
 							audioVoice->Stop(0);
@@ -1354,6 +1363,8 @@ static void RunSourceReaderWorker(
 					break;
 				case CMD_STOP:
 					playing = false;
+					stallPaused = false;
+					self->stallPausedAtomic.store(false, std::memory_order_relaxed);
 					DoSeek(0);
 					break;
 				case CMD_SEEK:
@@ -1383,6 +1394,44 @@ static void RunSourceReaderWorker(
 			if (self->wakeEvent != nullptr) WaitForSingleObjectEx(self->wakeEvent, 16, FALSE);
 			else Sleep(16);
 			continue;
+		}
+
+		// 2b) Auto-freeze video & audio if the game main thread stalls (>150ms without heartbeat)
+		if (playing && prewarmedFirst && self->mainTickArmed.load(std::memory_order_relaxed)) {
+			const ULONGLONG nowW = GetTickCount64();
+			const ULONGLONG lastM = self->lastMainTick.load(std::memory_order_relaxed);
+			const ULONGLONG staleMs = (lastM > 0 && nowW >= lastM) ? (nowW - lastM) : 0ULL;
+			if (staleMs > 150ULL) {
+				if (!stallPaused) {
+					double cur = CurrentClockMs();
+					ResetClock(cur);
+					clockRunning = false;
+					if (audioVoice && audioStarted) {
+						audioVoice->Stop(0);
+						audioStarted = false;
+					}
+					stallPaused = true;
+					self->stallPausedAtomic.store(true, std::memory_order_release);
+					char lbuf[128] = {};
+					snprintf(lbuf, sizeof(lbuf), "STALL_PAUSE stale=%llums pos=%lldms", (unsigned long long)staleMs, (long long)cur);
+					VideoLogLine(self->logId, lbuf);
+				}
+				if (self->wakeEvent != nullptr) WaitForSingleObjectEx(self->wakeEvent, 16, FALSE);
+				else Sleep(16);
+				continue;
+			} else if (stallPaused) {
+				double cur = CurrentClockMs();
+				ResetClock(cur);
+				if (audioVoice && !audioStarted) {
+					audioVoice->Start(0);
+					audioStarted = true;
+				}
+				stallPaused = false;
+				self->stallPausedAtomic.store(false, std::memory_order_release);
+				char lbuf[128] = {};
+				snprintf(lbuf, sizeof(lbuf), "STALL_RESUME stale=%llums pos=%lldms", (unsigned long long)staleMs, (long long)cur);
+				VideoLogLine(self->logId, lbuf);
+			}
 		}
 
 		// 3) Feed XAudio2 voice if active so audio never underruns
@@ -1475,6 +1524,8 @@ static void RunSourceReaderWorker(
 				}
 				LeaveCriticalSection(&self->cs);
 				playing = false;
+				stallPaused = false;
+				self->stallPausedAtomic.store(false, std::memory_order_relaxed);
 				clockRunning = false;
 				if (audioVoice && audioStarted) {
 					audioVoice->Stop(0);
@@ -1916,6 +1967,8 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return false;
+		slot->lastMainTick.store(GetTickCount64(), std::memory_order_relaxed);
+		if (slot->stallPausedAtomic.load(std::memory_order_acquire) && slot->wakeEvent != nullptr) SetEvent(slot->wakeEvent);
 		return slot->endedPendingAtomic.exchange(false, std::memory_order_acq_rel);
 	')
 	public static function pollEnded(id:Int):Bool
@@ -1926,6 +1979,8 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot) return false;
+		slot->lastMainTick.store(GetTickCount64(), std::memory_order_relaxed);
+		if (slot->stallPausedAtomic.load(std::memory_order_acquire) && slot->wakeEvent != nullptr) SetEvent(slot->wakeEvent);
 		return slot->failedPendingAtomic.exchange(false, std::memory_order_acq_rel);
 	')
 	public static function pollFailed(id:Int):Bool
@@ -1943,6 +1998,9 @@ class UWPVideoBackend
 	@:functionCode('
 		auto slot = hxvlc_uwp_native::FindSlot(id);
 		if (!slot || outBytes == null()) return false;
+		slot->lastMainTick.store(GetTickCount64(), std::memory_order_relaxed);
+		slot->mainTickArmed.store(true, std::memory_order_relaxed);
+		if (slot->stallPausedAtomic.load(std::memory_order_acquire) && slot->wakeEvent != nullptr) SetEvent(slot->wakeEvent);
 		slot->wantSwapRB.store(swapRB, std::memory_order_relaxed);
 		if (!slot->hasNewFrameAtomic.load(std::memory_order_acquire)) {
 			if (slot->isPlayingAtomic.load(std::memory_order_relaxed)) {

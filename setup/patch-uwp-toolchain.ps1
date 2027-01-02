@@ -782,10 +782,46 @@ if (Test-Path $oglExtH) {
 $sdlWindowCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLWindow.cpp"
 if (Test-Path $sdlWindowCpp) {
     $winText = [System.IO.File]::ReadAllText($sdlWindowCpp)
+    $winModified = $false
     if ($winText.Contains("#elif defined(IPHONE) || defined(APPLETV)") -and -not $winText.Contains("defined(APPLETV) || defined(HX_WINRT)")) {
         $winText = $winText.Replace("#elif defined(IPHONE) || defined(APPLETV)", "#elif defined(IPHONE) || defined(APPLETV) || defined(HX_WINRT)")
-        [System.IO.File]::WriteAllText($sdlWindowCpp, $winText, [System.Text.UTF8Encoding]::new($false))
+        $winModified = $true
         Write-Host "[Patched] $sdlWindowCpp -> query ANGLE defaultFramebuffer/defaultRenderbuffer on HX_WINRT"
+    }
+    if (-not $winText.Contains("WINRT_RecordFlipTicks")) {
+        $oldInc = '#include "SDLWindow.h"'
+        $newInc = @'
+#include "SDLWindow.h"
+#ifdef HX_WINRT
+extern "C" void WINRT_RecordFlipTicks (unsigned long long dt);
+#endif
+'@
+        if (-not $winText.Contains($oldInc)) {
+            throw "[Patch Failed] Could not find #include `"SDLWindow.h`" in $sdlWindowCpp"
+        }
+        $winText = $winText.Replace($oldInc, $newInc.Trim())
+
+        $oldFlipCall = 'SDL_GL_SwapWindow (sdlWindow);'
+        $newFlipCall = @'
+#ifdef HX_WINRT
+			{
+				unsigned long long _wf0 = (unsigned long long)SDL_GetPerformanceCounter ();
+				SDL_GL_SwapWindow (sdlWindow);
+				WINRT_RecordFlipTicks ((unsigned long long)SDL_GetPerformanceCounter () - _wf0);
+			}
+			#else
+			SDL_GL_SwapWindow (sdlWindow);
+			#endif
+'@
+        if (-not $winText.Contains($oldFlipCall)) {
+            throw "[Patch Failed] Could not find SDL_GL_SwapWindow (sdlWindow); in $sdlWindowCpp"
+        }
+        $winText = $winText.Replace($oldFlipCall, $newFlipCall.Trim())
+        $winModified = $true
+        Write-Host "[Patched] $sdlWindowCpp -> record SDL_GL_SwapWindow flip duration on HX_WINRT"
+    }
+    if ($winModified) {
+        [System.IO.File]::WriteAllText($sdlWindowCpp, $winText, [System.Text.UTF8Encoding]::new($false))
     }
 }
 
@@ -1382,10 +1418,10 @@ if (Test-Path $oalBindingsCpp) {
 $sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
 if (Test-Path $sdlWinrtAppCpp) {
     $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
-    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V6")) {
+    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V7")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/lib/sdl/src/core/winrt/SDL_winrtapp_direct3d.cpp"
-            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V6 patch"
+            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V7 patch"
             $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
         }
     }
@@ -1422,7 +1458,7 @@ if (Test-Path $sdlWinrtAppCpp) {
         $appModified = $true
     }
 
-    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V6")) {
+    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V7")) {
         $appText = $appText.Replace(
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }",
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);`r`n#if NTDDI_VERSION >= NTDDI_WIN10`r`n            WINRT_OnWindowActiveState(1, (int)args->WindowActivationState);`r`n#endif"
@@ -1453,12 +1489,15 @@ m_windowVisible = args->Visible;
         $appText = $appText.Replace($visHookOld, $visHookNew.Trim())
 
         $hdmi120V6Run = @'
-/* PSYCH_UWP_HDMI_120HZ_V6 */
+/* PSYCH_UWP_HDMI_120HZ_V7 */
 #include <cstdio>
 #include <cstdarg>
 #include <cstring>
 #if NTDDI_VERSION >= NTDDI_WIN10
 #include <fileapifromapp.h>
+#include <dxgi1_2.h>
+#include <dxgi1_5.h>
+#pragma comment(lib, "dxgi.lib")
 #endif
 
 extern "C" {
@@ -2014,6 +2053,252 @@ extern "C" void WINRT_Request120HzAsync()
 {
     WINRT_RequestRefreshRateEx(120, 1);
 }
+
+static INIT_ONCE g_flipOnce = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_flipLock;
+static unsigned long long g_flipTicksSum = 0;
+static unsigned long long g_flipTicksMax = 0;
+static unsigned int g_flipCount = 0;
+
+static BOOL CALLBACK WINRT_InitFlipCb(PINIT_ONCE, PVOID, PVOID*)
+{
+    InitializeCriticalSection(&g_flipLock);
+    return TRUE;
+}
+
+extern "C" void WINRT_RecordFlipTicks(unsigned long long dt)
+{
+    InitOnceExecuteOnce(&g_flipOnce, WINRT_InitFlipCb, nullptr, nullptr);
+    EnterCriticalSection(&g_flipLock);
+    g_flipTicksSum += dt;
+    if (dt > g_flipTicksMax) g_flipTicksMax = dt;
+    g_flipCount++;
+    LeaveCriticalSection(&g_flipLock);
+}
+
+extern "C" void WINRT_TakeFlipStats(unsigned long long* outSum, unsigned long long* outMax, unsigned int* outCount)
+{
+    InitOnceExecuteOnce(&g_flipOnce, WINRT_InitFlipCb, nullptr, nullptr);
+    EnterCriticalSection(&g_flipLock);
+    if (outSum) *outSum = g_flipTicksSum;
+    if (outMax) *outMax = g_flipTicksMax;
+    if (outCount) *outCount = g_flipCount;
+    g_flipTicksSum = 0;
+    g_flipTicksMax = 0;
+    g_flipCount = 0;
+    LeaveCriticalSection(&g_flipLock);
+}
+
+/* DXGI SwapChain upgrade hook for ANGLE.WindowsStore 2.1.13:
+ * moonlight-xbox achieves 120 FPS on Xbox Series X|S with BufferCount=5 + FLIP_DISCARD + Present(0, 0).
+ * ANGLE 2.1.13 uses BufferCount=2 + FLIP_SEQUENTIAL + Present1(0, 0, &dirtyRect), which caps at 60Hz on Xbox.
+ */
+typedef HRESULT (STDMETHODCALLTYPE *PFN_CreateSCForCoreWindow)(
+    IDXGIFactory2* self,
+    IUnknown* pDevice,
+    IUnknown* pWindow,
+    const DXGI_SWAP_CHAIN_DESC1* pDesc,
+    IDXGIOutput* pRestrictToOutput,
+    IDXGISwapChain1** ppSwapChain
+);
+typedef HRESULT (STDMETHODCALLTYPE *PFN_Present)(IDXGISwapChain* self, UINT SyncInterval, UINT Flags);
+typedef HRESULT (STDMETHODCALLTYPE *PFN_ResizeBuffers)(IDXGISwapChain* self, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags);
+typedef HRESULT (STDMETHODCALLTYPE *PFN_Present1)(IDXGISwapChain1* self, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS* pPresentParameters);
+
+static PFN_CreateSCForCoreWindow g_origCreateSCForCoreWindow = nullptr;
+static PFN_Present g_origPresent = nullptr;
+static PFN_ResizeBuffers g_origResizeBuffers = nullptr;
+static PFN_Present1 g_origPresent1 = nullptr;
+static bool g_winrtDxgiHooksInstalled = false;
+static bool g_winrtDxgiFlipDiscard = false;
+static bool g_winrtAllowTearingSupported = false;
+static UINT g_winrtTargetBuffers = 2;
+static volatile LONG g_winrtPresentLogCount = 0;
+static volatile LONG g_winrtPresentErrLogCount = 0;
+static volatile LONG g_winrtPresentLastTargetHz = 0;
+
+static bool WINRT_PatchVtableSlot(void* pObj, size_t idx, void* newFn, void** outOrig, const char* tag)
+{
+    if (!pObj) return false;
+    void** vt = *reinterpret_cast<void***>(pObj);
+    if (!vt) return false;
+    if (vt[idx] == newFn) return true;
+    void* orig = vt[idx];
+    ULONG oldProt = 0;
+    if (!VirtualProtectFromApp(&vt[idx], sizeof(void*), PAGE_READWRITE, &oldProt)) {
+        WINRT_FpsLogf("dxgi_hook_fail tag=%s slot=%u err=%lu", tag, (unsigned)idx, (unsigned long)GetLastError());
+        return false;
+    }
+    if (outOrig && *outOrig == nullptr) {
+        *outOrig = orig;
+    }
+    InterlockedExchangePointer(&vt[idx], newFn);
+    ULONG tmpProt = 0;
+    VirtualProtectFromApp(&vt[idx], sizeof(void*), oldProt, &tmpProt);
+    WINRT_FpsLogf("dxgi_hook_ok tag=%s slot=%u orig=%p new=%p", tag, (unsigned)idx, orig, newFn);
+    return true;
+}
+
+static HRESULT STDMETHODCALLTYPE WINRT_Hook_Present(IDXGISwapChain* self, UINT SyncInterval, UINT Flags)
+{
+    const int tgtHz = WINRT_TargetRefreshRateHz;
+    if (tgtHz != g_winrtPresentLastTargetHz) {
+        InterlockedExchange(&g_winrtPresentLastTargetHz, tgtHz);
+        InterlockedExchange(&g_winrtPresentLogCount, 0);
+    }
+    const UINT usedSi = g_winrtDxgiFlipDiscard ? 0u : SyncInterval;
+    const UINT usedFlags = g_winrtDxgiFlipDiscard ? 0u : Flags;
+    LARGE_INTEGER q0 = {}, q1 = {}, qf = {};
+    const LONG lc = InterlockedIncrement(&g_winrtPresentLogCount);
+    const bool doLog = (lc <= 5);
+    if (doLog) {
+        QueryPerformanceFrequency(&qf);
+        QueryPerformanceCounter(&q0);
+    }
+    HRESULT hr = g_origPresent ? g_origPresent(self, usedSi, usedFlags) : E_FAIL;
+    if (doLog || (FAILED(hr) && InterlockedIncrement(&g_winrtPresentErrLogCount) <= 5)) {
+        double ms = 0.0;
+        if (doLog && qf.QuadPart > 0) {
+            QueryPerformanceCounter(&q1);
+            ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+        }
+        WINRT_FpsLogf("dxgi_present origSi=%u origF=0x%X usedSi=%u usedF=0x%X fd=%d hr=0x%08X ms=%.2f",
+            SyncInterval, Flags, usedSi, usedFlags, g_winrtDxgiFlipDiscard ? 1 : 0, (unsigned)hr, ms);
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE WINRT_Hook_Present1(IDXGISwapChain1* self, UINT SyncInterval, UINT PresentFlags, const DXGI_PRESENT_PARAMETERS* pPresentParameters)
+{
+    const int tgtHz = WINRT_TargetRefreshRateHz;
+    if (tgtHz != g_winrtPresentLastTargetHz) {
+        InterlockedExchange(&g_winrtPresentLastTargetHz, tgtHz);
+        InterlockedExchange(&g_winrtPresentLogCount, 0);
+    }
+    const UINT dirtyCnt = (pPresentParameters != nullptr) ? pPresentParameters->DirtyRectsCount : 0u;
+    const UINT usedSi = g_winrtDxgiFlipDiscard ? 0u : SyncInterval;
+    const UINT usedFlags = g_winrtDxgiFlipDiscard ? 0u : PresentFlags;
+    LARGE_INTEGER q0 = {}, q1 = {}, qf = {};
+    const LONG lc = InterlockedIncrement(&g_winrtPresentLogCount);
+    const bool doLog = (lc <= 5);
+    if (doLog) {
+        QueryPerformanceFrequency(&qf);
+        QueryPerformanceCounter(&q0);
+    }
+    HRESULT hr = E_FAIL;
+    if (g_winrtDxgiFlipDiscard) {
+        if (g_origPresent) {
+            hr = g_origPresent(self, usedSi, usedFlags);
+        } else if (g_origPresent1) {
+            DXGI_PRESENT_PARAMETERS empty = { 0, nullptr, nullptr, nullptr };
+            hr = g_origPresent1(self, usedSi, usedFlags, &empty);
+        }
+    } else if (g_origPresent1) {
+        hr = g_origPresent1(self, SyncInterval, PresentFlags, pPresentParameters);
+    }
+    if (doLog || (FAILED(hr) && InterlockedIncrement(&g_winrtPresentErrLogCount) <= 5)) {
+        double ms = 0.0;
+        if (doLog && qf.QuadPart > 0) {
+            QueryPerformanceCounter(&q1);
+            ms = (double)(q1.QuadPart - q0.QuadPart) * 1000.0 / (double)qf.QuadPart;
+        }
+        WINRT_FpsLogf("dxgi_present1 origSi=%u origF=0x%X dirty=%u usedSi=%u usedF=0x%X fd=%d hr=0x%08X ms=%.2f",
+            SyncInterval, PresentFlags, dirtyCnt, usedSi, usedFlags, g_winrtDxgiFlipDiscard ? 1 : 0, (unsigned)hr, ms);
+    }
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE WINRT_Hook_ResizeBuffers(IDXGISwapChain* self, UINT BufferCount, UINT Width, UINT Height, DXGI_FORMAT NewFormat, UINT SwapChainFlags)
+{
+    UINT usedBufs = BufferCount;
+    if (g_winrtDxgiFlipDiscard && BufferCount > 0 && BufferCount < g_winrtTargetBuffers) {
+        usedBufs = g_winrtTargetBuffers;
+    }
+    HRESULT hr = g_origResizeBuffers ? g_origResizeBuffers(self, usedBufs, Width, Height, NewFormat, SwapChainFlags) : E_FAIL;
+    WINRT_FpsLogf("dxgi_resize reqBufs=%u usedBufs=%u %ux%u fmt=%u flags=0x%X hr=0x%08X",
+        BufferCount, usedBufs, Width, Height, (unsigned)NewFormat, SwapChainFlags, (unsigned)hr);
+    return hr;
+}
+
+static HRESULT STDMETHODCALLTYPE WINRT_Hook_CreateSCForCoreWindow(
+    IDXGIFactory2* self,
+    IUnknown* pDevice,
+    IUnknown* pWindow,
+    const DXGI_SWAP_CHAIN_DESC1* pDesc,
+    IDXGIOutput* pRestrictToOutput,
+    IDXGISwapChain1** ppSwapChain)
+{
+    if (!g_origCreateSCForCoreWindow || !pDesc || !ppSwapChain) {
+        return E_FAIL;
+    }
+    WINRT_FpsLogf(
+        "dxgi_sc_req %ux%u fmt=%u bufs=%u eff=%u scale=%u alpha=%u flags=0x%X tearingSup=%d",
+        pDesc->Width, pDesc->Height, (unsigned)pDesc->Format, pDesc->BufferCount,
+        (unsigned)pDesc->SwapEffect, (unsigned)pDesc->Scaling, (unsigned)pDesc->AlphaMode,
+        pDesc->Flags, g_winrtAllowTearingSupported ? 1 : 0
+    );
+
+    const UINT tryBufs[2] = { 5u, 3u };
+    for (int i = 0; i < 2; ++i) {
+        DXGI_SWAP_CHAIN_DESC1 modDesc = *pDesc;
+        modDesc.BufferCount = tryBufs[i];
+        modDesc.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        IDXGISwapChain1* sc = nullptr;
+        HRESULT hr = g_origCreateSCForCoreWindow(self, pDevice, pWindow, &modDesc, pRestrictToOutput, &sc);
+        if (SUCCEEDED(hr) && sc != nullptr) {
+            bool okP = WINRT_PatchVtableSlot(sc, 8, (void*)&WINRT_Hook_Present, (void**)&g_origPresent, "Present");
+            bool okR = WINRT_PatchVtableSlot(sc, 13, (void*)&WINRT_Hook_ResizeBuffers, (void**)&g_origResizeBuffers, "ResizeBuffers");
+            bool okP1 = WINRT_PatchVtableSlot(sc, 22, (void*)&WINRT_Hook_Present1, (void**)&g_origPresent1, "Present1");
+            if (okP1) {
+                g_winrtDxgiFlipDiscard = true;
+                g_winrtTargetBuffers = modDesc.BufferCount;
+                InterlockedExchange(&g_winrtPresentLogCount, 0);
+                *ppSwapChain = sc;
+                WINRT_FpsLogf("dxgi_sc_created bufs=%u eff=%u flags=0x%X okP=%d okR=%d okP1=%d hr=0x%08X",
+                    modDesc.BufferCount, (unsigned)modDesc.SwapEffect, modDesc.Flags, okP ? 1 : 0, okR ? 1 : 0, 1, (unsigned)hr);
+                return hr;
+            }
+            sc->Release();
+            WINRT_FpsLogf("dxgi_sc_rollback_present1_hook_failed bufs=%u", modDesc.BufferCount);
+            break;
+        }
+        WINRT_FpsLogf("dxgi_sc_try_fail bufs=%u eff=%u hr=0x%08X", modDesc.BufferCount, (unsigned)modDesc.SwapEffect, (unsigned)hr);
+    }
+
+    g_winrtDxgiFlipDiscard = false;
+    g_winrtTargetBuffers = pDesc->BufferCount;
+    HRESULT hrOrig = g_origCreateSCForCoreWindow(self, pDevice, pWindow, pDesc, pRestrictToOutput, ppSwapChain);
+    if (SUCCEEDED(hrOrig) && *ppSwapChain != nullptr) {
+        WINRT_PatchVtableSlot(*ppSwapChain, 8, (void*)&WINRT_Hook_Present, (void**)&g_origPresent, "PresentOrig");
+        WINRT_PatchVtableSlot(*ppSwapChain, 22, (void*)&WINRT_Hook_Present1, (void**)&g_origPresent1, "Present1Orig");
+    }
+    WINRT_FpsLogf("dxgi_sc_orig bufs=%u eff=%u flags=0x%X hr=0x%08X",
+        pDesc->BufferCount, (unsigned)pDesc->SwapEffect, pDesc->Flags, (unsigned)hrOrig);
+    return hrOrig;
+}
+
+static void WINRT_InstallDxgiHooks()
+{
+    if (g_winrtDxgiHooksInstalled) return;
+    g_winrtDxgiHooksInstalled = true;
+    IDXGIFactory2* fac2 = nullptr;
+    HRESULT hr = CreateDXGIFactory2(0, __uuidof(IDXGIFactory2), (void**)&fac2);
+    if (FAILED(hr) || !fac2) {
+        WINRT_FpsLogf("dxgi_factory_fail hr=0x%08X", (unsigned)hr);
+        return;
+    }
+    IDXGIFactory5* fac5 = nullptr;
+    if (SUCCEEDED(fac2->QueryInterface(__uuidof(IDXGIFactory5), (void**)&fac5)) && fac5 != nullptr) {
+        BOOL tearing = FALSE;
+        if (SUCCEEDED(fac5->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing)))) {
+            g_winrtAllowTearingSupported = (tearing == TRUE);
+        }
+        fac5->Release();
+    }
+    bool ok = WINRT_PatchVtableSlot(fac2, 16, (void*)&WINRT_Hook_CreateSCForCoreWindow, (void**)&g_origCreateSCForCoreWindow, "CreateSCForCoreWindow");
+    WINRT_FpsLogf("dxgi_init ok=%d tearingSup=%d", ok ? 1 : 0, g_winrtAllowTearingSupported ? 1 : 0);
+    fac2->Release();
+}
 #else
 extern "C" void WINRT_FpsLogLine(const char*) {}
 extern "C" void WINRT_RequestRefreshRateEx(int, int) {}
@@ -2023,16 +2308,20 @@ extern "C" int WINRT_GetHdmiAttemptsExhausted() { return 1; }
 extern "C" void WINRT_OnVisibilityState(int) {}
 extern "C" void WINRT_OnWindowActiveState(int, int) {}
 extern "C" void WINRT_Request120HzAsync() {}
+extern "C" void WINRT_RecordFlipTicks(unsigned long long) {}
+extern "C" void WINRT_TakeFlipStats(unsigned long long* s, unsigned long long* m, unsigned int* c) { if (s) *s = 0; if (m) *m = 0; if (c) *c = 0; }
+static void WINRT_InstallDxgiHooks() {}
 #endif
 
 void SDL_WinRTApp::Run()
 {
-    WINRT_FpsLogLine("=== Xbox FPS debug session start ===");
+    WINRT_FpsLogLine("=== Xbox FPS debug session start (V7 DXGI) ===");
+    WINRT_InstallDxgiHooks();
     SDL_SetMainReady();
 '@
         $newAppText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V6Run.Trim(), 1)
         if ($newAppText -eq $appText) {
-            throw "[Patch Failed] Could not inject PSYCH_UWP_HDMI_120HZ_V6 into SDL_WinRTApp::Run()"
+            throw "[Patch Failed] Could not inject PSYCH_UWP_HDMI_120HZ_V7 into SDL_WinRTApp::Run()"
         }
         $appText = $newAppText
 
@@ -2052,11 +2341,11 @@ SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);
     }
 
     if ($appModified) {
-        if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V6") -or -not $appText.Contains("WINRT_FpsLogLine") -or -not $appText.Contains("WINRT_OnVisibilityState") -or -not $appText.Contains("WINRT_OnWindowActiveState")) {
-            throw "[Patch Failed] Incomplete V6 injection in $sdlWinrtAppCpp"
+        if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V7") -or -not $appText.Contains("WINRT_FpsLogLine") -or -not $appText.Contains("WINRT_OnVisibilityState") -or -not $appText.Contains("WINRT_OnWindowActiveState") -or -not $appText.Contains("WINRT_InstallDxgiHooks")) {
+            throw "[Patch Failed] Incomplete V7 injection in $sdlWinrtAppCpp"
         }
         [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + V6 verified 60/120Hz HDMI switch + UI-thread retries + xbox_fps_debug.log"
+        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + V7 DXGI FLIP_DISCARD(5) hook + flip stats + 60/120Hz HDMI switch"
     }
 }
 
@@ -2095,14 +2384,14 @@ WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V7")) {
+    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V8")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLApplication.cpp"
-            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V7 patch"
+            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V8 patch"
             $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
         }
     }
-    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V7")) {
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V8")) {
         $winrtHeaderInject = @'
 #include <system/System.h>
 #ifdef HX_WINRT
@@ -2117,6 +2406,7 @@ extern "C" void WINRT_FpsLogLine(const char* msg);
 extern "C" void WINRT_RequestRefreshRateEx(int targetHz, int force);
 extern "C" int WINRT_GetConfirmedHdmiHz();
 extern "C" int WINRT_GetHdmiAttemptsExhausted();
+extern "C" void WINRT_TakeFlipStats(unsigned long long* outSum, unsigned long long* outMax, unsigned int* outCount);
 extern "C" volatile int WINRT_ActiveRefreshRateHz;
 extern "C" volatile int WINRT_TargetRefreshRateHz;
 
@@ -2251,7 +2541,7 @@ static void WINRT_ConfigureAngleSwapChain()
 						UINT prevLat = 0;
 						dxgiDev1->GetMaximumFrameLatency (&prevLat);
 						g_winrtDxgiPrevLat = prevLat;
-						g_winrtDxgiLatHr = dxgiDev1->SetMaximumFrameLatency (2);
+						g_winrtDxgiLatHr = dxgiDev1->SetMaximumFrameLatency (3);
 						dxgiDev1->Release ();
 						if (SUCCEEDED (g_winrtDxgiLatHr)) {
 							g_winrtDxgiLatencyApplied = true;
@@ -2333,7 +2623,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 	}
 }
 #endif
-/* PSYCH_UWP_QPC_120_V7 */
+/* PSYCH_UWP_QPC_120_V8 */
 '@
         if (-not $sdlAppText.Contains("#include <system/System.h>")) {
             throw "[Patch Failed] Could not find #include <system/System.h> in $sdlAppCpp"
@@ -2506,14 +2796,19 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 				double winMs = (double)(r1 - statWinStart) / ticksPerMs;
 				if (winMs >= 2000.0 && statFrames > 0) {
 					double avg = statFrameMsSum / (double)statFrames;
-					char sb[384];
+					unsigned long long flSum = 0, flMax = 0; unsigned int flCnt = 0;
+					WINRT_TakeFlipStats (&flSum, &flMax, &flCnt);
+					double flAvgMs = (flCnt > 0) ? ((double)flSum / ticksPerMs / (double)flCnt) : 0.0;
+					double flMaxMs = (double)flMax / ticksPerMs;
+					char sb[448];
 					snprintf (
 						sb, sizeof (sb),
-						"stat f=%u avg=%.2f min=%.2f max=%.2f estFps=%.1f | wait=%.2f upd=%.2f(max %.2f) ren=%.2f(max %.2f) | per=%.2f tgtHz=%d actHz=%d confHz=%d guide=1 bg=0 hiRes=%d swapOk=%d err=0x%X sdlSi=%d minSi=%d maxSi=%d dxgiHr=0x%lX",
+						"stat f=%u avg=%.2f min=%.2f max=%.2f estFps=%.1f | wait=%.2f upd=%.2f(max %.2f) ren=%.2f(max %.2f) flip=%.2f(max %.2f) | per=%.2f tgtHz=%d actHz=%d confHz=%d guide=1 bg=0 hiRes=%d swapOk=%d err=0x%X sdlSi=%d minSi=%d maxSi=%d dxgiHr=0x%lX",
 						statFrames, avg, statFrameMsMin, statFrameMsMax, (avg > 0.01 ? 1000.0 / avg : 0.0),
 						statWaitMsSum / (double)statFrames,
 						statUpdMsSum / (double)statFrames, statUpdMsMax,
 						statRenMsSum / (double)statFrames, statRenMsMax,
+						flAvgMs, flMaxMs,
 						framePeriod, WINRT_TargetRefreshRateHz, WINRT_ActiveRefreshRateHz, WINRT_GetConfirmedHdmiHz (),
 						g_winrtWaitTimer ? 1 : 0, g_winrtSwapZeroOk, g_winrtLastEglErr,
 						SDL_GL_GetSwapInterval (), g_winrtMinSwapInt, g_winrtMaxSwapInt, (unsigned long)g_winrtDxgiLatHr
@@ -2611,14 +2906,19 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 			double winMs = (double)(r1 - statWinStart) / ticksPerMs;
 			if (winMs >= 2000.0 && statFrames > 0) {
 				double avg = statFrameMsSum / (double)statFrames;
-				char sb[384];
+				unsigned long long flSum = 0, flMax = 0; unsigned int flCnt = 0;
+				WINRT_TakeFlipStats (&flSum, &flMax, &flCnt);
+				double flAvgMs = (flCnt > 0) ? ((double)flSum / ticksPerMs / (double)flCnt) : 0.0;
+				double flMaxMs = (double)flMax / ticksPerMs;
+				char sb[448];
 				snprintf (
 					sb, sizeof (sb),
-					"stat f=%u avg=%.2f min=%.2f max=%.2f estFps=%.1f | wait=%.2f upd=%.2f(max %.2f) ren=%.2f(max %.2f) | per=%.2f tgtHz=%d actHz=%d confHz=%d guide=0 bg=0 hiRes=%d swapOk=%d err=0x%X sdlSi=%d minSi=%d maxSi=%d dxgiHr=0x%lX",
+					"stat f=%u avg=%.2f min=%.2f max=%.2f estFps=%.1f | wait=%.2f upd=%.2f(max %.2f) ren=%.2f(max %.2f) flip=%.2f(max %.2f) | per=%.2f tgtHz=%d actHz=%d confHz=%d guide=0 bg=0 hiRes=%d swapOk=%d err=0x%X sdlSi=%d minSi=%d maxSi=%d dxgiHr=0x%lX",
 					statFrames, avg, statFrameMsMin, statFrameMsMax, (avg > 0.01 ? 1000.0 / avg : 0.0),
 					statWaitMsSum / (double)statFrames,
 					statUpdMsSum / (double)statFrames, statUpdMsMax,
 					statRenMsSum / (double)statFrames, statRenMsMax,
+					flAvgMs, flMaxMs,
 					framePeriod, WINRT_TargetRefreshRateHz, WINRT_ActiveRefreshRateHz, WINRT_GetConfirmedHdmiHz (),
 					g_winrtWaitTimer ? 1 : 0, g_winrtSwapZeroOk, g_winrtLastEglErr,
 					SDL_GL_GetSwapInterval (), g_winrtMinSwapInt, g_winrtMaxSwapInt, (unsigned long)g_winrtDxgiLatHr
@@ -2645,11 +2945,11 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
             throw "[Patch Failed] Could not patch SDLApplication::Update in $sdlAppCpp"
         }
         $sdlAppText = $newSdlAppText
-        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V7") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain") -or -not $sdlAppText.Contains("stat f=%u avg=%.2f")) {
-            throw "[Patch Failed] Incomplete V7 injection in $sdlAppCpp"
+        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V8") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain") -or -not $sdlAppText.Contains("stat f=%u avg=%.2f")) {
+            throw "[Patch Failed] Incomplete V8 injection in $sdlAppCpp"
         }
         [System.IO.File]::WriteAllText($sdlAppCpp, $sdlAppText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlAppCpp -> V7 verified eglSwapInterval(0) + ANGLE latency=2 + high-res QPC + 2s xbox_fps_debug.log"
+        Write-Host "[Patched] $sdlAppCpp -> V8 verified eglSwapInterval(0) + ANGLE latency=3 + flip split stats + 2s xbox_fps_debug.log"
     }
 }
 
