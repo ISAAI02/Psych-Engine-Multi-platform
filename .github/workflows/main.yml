@@ -243,8 +243,13 @@ jobs:
           $ErrorActionPreference = "Stop"
           if ((Test-Path "C:\haxelib\lime") -and (Test-Path "C:\haxelib\hxcpp")) {
             Write-Host "Restored partial Haxelib cache; resetting tracked git files before re-applying toolchain patches..."
-            Write-Host "Installing optimized funkin-modchart (0af17d6)..."
-            & haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized 0af17d665d77dd9b3f8e0382a97ce51cb4a80407 --quiet --skip-dependencies
+            if (Test-Path "C:\haxelib\funkin-modchart") { Remove-Item -Recurse -Force "C:\haxelib\funkin-modchart" }
+            Write-Host "Installing optimized funkin-modchart (3c85dc4)..."
+            & haxelib git funkin-modchart https://github.com/ISAAI02/FunkinModchart-Optimized 3c85dc480848760b32ca126d579d4a25f01dc7c7 --quiet --skip-dependencies
+            if ($LASTEXITCODE -ne 0) { throw "haxelib git funkin-modchart failed ($LASTEXITCODE)" }
+            $fmoHead = (& git -C "C:\haxelib\funkin-modchart\git" rev-parse HEAD).Trim()
+            Write-Host "Verified funkin-modchart HEAD = $fmoHead"
+            if ($fmoHead -ne "3c85dc480848760b32ca126d579d4a25f01dc7c7") { throw "funkin-modchart HEAD mismatch: $fmoHead" }
             foreach ($lib in @("lime", "hxcpp", "linc_luajit")) {
               $gitDir = "C:\haxelib\$lib\git"
               if (Test-Path (Join-Path $gitDir ".git")) {

@@ -722,6 +722,9 @@ class PlayState extends MusicBeatState
 		#end
 
 		super.create();
+		#if (winrt && funkin_modchart)
+		backend.ModchartDiag.attach();
+		#end
 		#if winrt
 		Paths.clearUnusedMemory(false);
 		cacheCountdown();
@@ -3455,6 +3458,9 @@ class PlayState extends MusicBeatState
 	}
 
 	override function destroy() {
+		#if (winrt && funkin_modchart)
+		backend.ModchartDiag.detach();
+		#end
 		isExiting = true;
 		#if (mobile || winrt)
 		shutdownThread = true;
