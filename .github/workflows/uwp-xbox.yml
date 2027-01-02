@@ -136,9 +136,9 @@ jobs:
         uses: actions/cache@v4
         with:
           path: export/release/winrt/obj
-          key: uwp-psych-obj-v2-${{ hashFiles('Project.xml', 'source/**', 'source_shared_override/**', 'source_uwp/**', 'templates_uwp/**', 'setup/patch-hxcpp-sys.ps1', 'setup/windows-uwp.bat') }}
+          key: uwp-psych-obj-v3-${{ hashFiles('Project.xml', 'source/**', 'source_shared_override/**', 'source_uwp/**', 'templates_uwp/**', 'setup/patch-hxcpp-sys.ps1', 'setup/windows-uwp.bat') }}
           restore-keys: |
-            uwp-psych-obj-v2-
+            uwp-psych-obj-v3-
 
       - name: Patch HXCPP WinRT Sys.cpp Heap Overrun
         shell: pwsh
@@ -148,8 +148,13 @@ jobs:
       - name: Compile Psych Engine UWP (WinRT64)
         shell: pwsh
         run: |
+          $optFile = "export/release/winrt/obj/Options.txt"
+          if ((Test-Path $optFile) -and (-not ((Get-Content $optFile -Raw) -match "HXCPP_GC_GENERATIONAL"))) {
+            Write-Host "Cached obj/ was built without HXCPP_GC_GENERATIONAL; cleaning export/release/winrt/obj..."
+            Remove-Item -Recurse -Force "export/release/winrt/obj"
+          }
           $logFile = Join-Path $env:RUNNER_TEMP "psych_uwp_build.log"
-          & cmd /c "haxelib run lime build windows -winrt -static -64 -release -D winrt 2>&1" | Tee-Object -FilePath $logFile
+          & cmd /c "haxelib run lime build windows -winrt -static -64 -release -D winrt -D HXCPP_GC_GENERATIONAL 2>&1" | Tee-Object -FilePath $logFile
           $exitCode = $LASTEXITCODE
           if ($exitCode -ne 0) {
             Get-Content $logFile | Select-String -Pattern "\.hx:|error |Error:|fatal |LNK" | Select-Object -Last 20 | ForEach-Object {
