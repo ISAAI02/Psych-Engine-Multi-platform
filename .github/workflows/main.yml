@@ -328,7 +328,7 @@ jobs:
             }
             throw "Lime UWP build failed with code $exitCode"
           }
-      - name: Package & Sign Xbox Series UWP (.appx + Credentials)
+      - name: Package & Sign Xbox Series UWP (.appx + Dependencies)
         shell: pwsh
         run: |
           $manifestVer = "1.0.4.$($env:GITHUB_RUN_NUMBER)"
@@ -379,12 +379,8 @@ jobs:
             ## FNF: Psych Engine 1.0.4 — UWP Edition (Xbox Series X|S & Windows 10/11)
             - **Paquete principal para Xbox Dev Mode**: `FNF-PsychEngine-UWP_1.0.4.0_x64.appx`
             - **Dependencia Xbox Device Portal**: `Microsoft.VCLibs.x64.14.00.appx`
-            - **Credenciales de firma**: `PsychEngineUWP_Key.pfx` / `PsychEngineUWP_Key.cer` (Password: `psychengine`)
             - **Mods por USB**: Crea la carpeta `xbox/mods` en tu memoria USB y coloca dentro las carpetas de tus mods (`<USB>:/xbox/mods/<NombreDelMod>`).
             - **Novedades**: Videos nativos Xbox con API `hxvlc` (`FlxVideoSprite` / `FlxVideo`), remapeo completo de botones del mando Xbox, contador FPS visible y soporte real de **120 FPS** (60 FPS por defecto).
           files: |
             export/uwp-xbox/FNF-PsychEngine-UWP_1.0.4.0_x64.appx
             export/uwp-xbox/Dependencies/x64/Microsoft.VCLibs.x64.14.00.appx
-            export/uwp-xbox/PsychEngineUWP_Key.cer
-            export/uwp-xbox/PsychEngineUWP_Key.pfx
-            export/uwp-xbox/CREDENTIALS.md

@@ -125,7 +125,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "SignTool failed with exit code $LASTEXITCODE"
 }
 
-# 7. Bundle credentials (.cer + CREDENTIALS.md) and VCLibs x64 dependency for Xbox Device Portal
+# 7. Bundle VCLibs x64 dependency for Xbox Device Portal (game .appx is already signed in step 6)
 $depsDir = Join-Path $outFull "Dependencies\x64"
 New-Item -ItemType Directory -Force -Path $depsDir | Out-Null
 
@@ -143,11 +143,6 @@ foreach ($cand in $vcLibsCandidates) {
         break
     }
 }
-
-Copy-Item -Force (Join-Path $repoRoot "certs\PsychEngineUWP_Key.cer") (Join-Path $outFull "PsychEngineUWP_Key.cer")
-Copy-Item -Force (Join-Path $repoRoot "certs\PsychEngineUWP_Key.pfx") (Join-Path $outFull "PsychEngineUWP_Key.pfx")
-Copy-Item -Force (Join-Path $repoRoot "certs\Install-Certificate.ps1") (Join-Path $outFull "Install-Certificate.ps1")
-Copy-Item -Force (Join-Path $repoRoot "certs\CREDENTIALS.md") (Join-Path $outFull "CREDENTIALS.md")
 
 Write-Host "=== UWP Xbox Series Package Ready in $outFull ==="
 Get-ChildItem -Recurse $outFull -File | Select-Object FullName, Length

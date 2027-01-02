@@ -16,6 +16,7 @@ import haxe.io.BytesData;
 #include <mfapi.h>
 #include <mfidl.h>
 #include <mfreadwrite.h>
+#include <mftransform.h>
 #include <mferror.h>
 #include <xaudio2.h>
 #include <wrl/client.h>
@@ -450,6 +451,7 @@ static const GUID kIidStreamingReadOp = { 0x7c8e9b21, 0x4f3a, 0x4d1e, { 0x9b, 0x
 // eliminates full-file RAM copy / InMemoryRandomAccessStream stalls on large USB videos).
 class StreamingFileByteStream final : public IMFByteStream, public IMFAttributes {
 public:
+	static constexpr size_t kMinBufSize = 128u * 1024u;
 	static constexpr size_t kBufSize = 512u * 1024u;
 	static constexpr uint64_t kAlignMask = ~((uint64_t)65535ULL);
 
@@ -568,7 +570,12 @@ public:
 			LeaveCriticalSection(&m_cs);
 			return E_HANDLE;
 		}
-		m_pos = ((uint64_t)qwPosition > m_size) ? m_size : (uint64_t)qwPosition;
+		uint64_t target = ((uint64_t)qwPosition > m_size) ? m_size : (uint64_t)qwPosition;
+		if (target != m_pos) {
+			ResetAdaptiveIfOutsideBufLocked(target);
+			m_seekCount.fetch_add(1, std::memory_order_relaxed);
+		}
+		m_pos = target;
 		LeaveCriticalSection(&m_cs);
 		return S_OK;
 	}
@@ -675,6 +682,7 @@ public:
 		}
 		if (target > m_size) target = m_size;
 		if (target != m_pos) {
+			ResetAdaptiveIfOutsideBufLocked(target);
 			m_seekCount.fetch_add(1, std::memory_order_relaxed);
 		}
 		m_pos = target;
@@ -811,6 +819,14 @@ private:
 		DeleteCriticalSection(&m_cs);
 	}
 
+	void ResetAdaptiveIfOutsideBufLocked(uint64_t target)
+	{
+		if (m_bufLen == 0 || target < m_bufStart || target >= m_bufStart + (uint64_t)m_bufLen) {
+			m_seqRefills = 0;
+			m_activeReadSize = kMinBufSize;
+		}
+	}
+
 	bool EnsureFilePosLocked(uint64_t target)
 	{
 		if (m_filePos == target) return true;
@@ -874,11 +890,20 @@ private:
 				continue;
 			}
 
-			// 3) Small read / header probe: refill 512 KB aligned down to 64 KB
+			// 3) Adaptive refill: 128 KB during initial probe/seeks, ramps 128 -> 256 -> 512 KB on sequential reads
 			m_bufMisses.fetch_add(1, std::memory_order_relaxed);
+			const bool isSeqRefill = m_hasLastBuf && (m_pos == m_lastBufEnd || (m_pos > m_lastBufEnd && (m_pos - m_lastBufEnd) <= 16384ULL));
+			if (isSeqRefill) {
+				m_seqRefills++;
+				m_activeReadSize = (m_seqRefills >= 2) ? kBufSize : (256u * 1024u);
+			} else {
+				m_seqRefills = 0;
+				m_activeReadSize = kMinBufSize;
+			}
 			uint64_t readStart = m_pos & kAlignMask;
 			uint64_t fileRem = m_size - readStart;
-			DWORD toRead = (fileRem < (uint64_t)m_buf.size()) ? (DWORD)fileRem : (DWORD)m_buf.size();
+			uint64_t maxChunk = (uint64_t)m_activeReadSize;
+			DWORD toRead = (fileRem < maxChunk) ? (DWORD)fileRem : (DWORD)maxChunk;
 			if (!EnsureFilePosLocked(readStart)) {
 				if (total == 0) hr = HRESULT_FROM_WIN32(GetLastError());
 				break;
@@ -895,6 +920,8 @@ private:
 			m_filePos += (uint64_t)got;
 			m_bufStart = readStart;
 			m_bufLen = got;
+			m_lastBufEnd = readStart + (uint64_t)got;
+			m_hasLastBuf = true;
 			if (m_pos >= m_bufStart + (uint64_t)m_bufLen) {
 				m_bufLen = 0;
 				break;
@@ -923,6 +950,10 @@ private:
 	uint64_t m_filePos = 0;
 	uint64_t m_bufStart = 0;
 	DWORD m_bufLen = 0;
+	size_t m_activeReadSize = kMinBufSize;
+	uint32_t m_seqRefills = 0;
+	uint64_t m_lastBufEnd = 0;
+	bool m_hasLastBuf = false;
 	std::vector<uint8_t> m_buf;
 	bool m_closed = false;
 	Microsoft::WRL::ComPtr<IMFAttributes> m_attrs;
@@ -2318,13 +2349,73 @@ static void RunSourceReaderWorker(
 	if (SUCCEEDED(hrCom)) RoUninitialize();
 }
 
+static std::atomic<bool> g_h264WarmStarted{false};
+
+static void WarmupH264DecoderOnce()
+{
+	bool expected = false;
+	if (!g_h264WarmStarted.compare_exchange_strong(expected, true)) return;
+
+	const ULONGLONG t0 = GetTickCount64();
+	int srOk = 0;
+	UINT32 hwCount = 0;
+	int activated = 0;
+
+	try {
+		Microsoft::WRL::ComPtr<IMFSourceResolver> resolver;
+		if (SUCCEEDED(MFCreateSourceResolver(&resolver)) && resolver) {
+			srOk = 1;
+		}
+
+		MFT_REGISTER_TYPE_INFO inType = { MFMediaType_Video, MFVideoFormat_H264 };
+		MFT_REGISTER_TYPE_INFO outType = { MFMediaType_Video, MFVideoFormat_NV12 };
+		IMFActivate** activates = nullptr;
+		HRESULT hr = MFTEnumEx(
+			MFT_CATEGORY_VIDEO_DECODER,
+			MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SORTANDFILTER,
+			&inType,
+			&outType,
+			&activates,
+			&hwCount
+		);
+		if (SUCCEEDED(hr) && activates != nullptr) {
+			if (hwCount > 0 && activates[0] != nullptr) {
+				Microsoft::WRL::ComPtr<IMFTransform> mft;
+				if (SUCCEEDED(activates[0]->ActivateObject(__uuidof(IMFTransform), reinterpret_cast<void**>(mft.GetAddressOf()))) && mft) {
+					activated = 1;
+					DWORD inStreams = 0, outStreams = 0;
+					mft->GetStreamCount(&inStreams, &outStreams);
+					Microsoft::WRL::ComPtr<IMFAttributes> mftAttrs;
+					mft->GetAttributes(&mftAttrs);
+					mft.Reset();
+					activates[0]->ShutdownObject();
+				}
+			}
+			for (UINT32 i = 0; i < hwCount; ++i) {
+				if (activates[i] != nullptr) activates[i]->Release();
+			}
+			CoTaskMemFree(activates);
+		}
+	} catch (...) {}
+
+	if (kEnableVideoPerfLog) {
+		char lbuf[128] = {};
+		snprintf(lbuf, sizeof(lbuf), "WARMUP_H264 ms=%llu sr=%d hwCount=%u activated=%d",
+			(unsigned long long)(GetTickCount64() - t0), srOk, (unsigned int)hwCount, activated);
+		VideoLogLine(0, lbuf, true);
+	}
+}
+
 static void ReplenishWarmPoolAsync()
 {
-	// Initialize D3D + MF + XAudio2 asynchronously once so first video opens fast
+	// Initialize D3D + MF + H.264 HW MFT + XAudio2 asynchronously once so first video opens fast
 	std::thread([]() {
+		HRESULT hrCom = RoInitialize(RO_INIT_MULTITHREADED);
 		EnsureD3D();
 		EnsureMF();
+		WarmupH264DecoderOnce();
 		EnsureXAudio2();
+		if (SUCCEEDED(hrCom)) RoUninitialize();
 	}).detach();
 }
 
