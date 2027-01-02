@@ -1382,10 +1382,10 @@ if (Test-Path $oalBindingsCpp) {
 $sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
 if (Test-Path $sdlWinrtAppCpp) {
     $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
-    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V5")) {
+    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V6")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/lib/sdl/src/core/winrt/SDL_winrtapp_direct3d.cpp"
-            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V5 patch"
+            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V6 patch"
             $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
         }
     }
@@ -1422,33 +1422,162 @@ if (Test-Path $sdlWinrtAppCpp) {
         $appModified = $true
     }
 
-    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V5")) {
+    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V6")) {
         $appText = $appText.Replace(
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }",
-            "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);"
+            "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);`r`n#if NTDDI_VERSION >= NTDDI_WIN10`r`n            WINRT_OnWindowActiveState(1, (int)args->WindowActivationState);`r`n#endif"
         )
         $appText = $appText.Replace(
             "            if (SDL_GetKeyboardFocus() != window) {`n                SDL_SetKeyboardFocus(window);`n            }",
-            "            if (SDL_GetKeyboardFocus() != window) {`n                SDL_SetKeyboardFocus(window);`n            }`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);"
+            "            if (SDL_GetKeyboardFocus() != window) {`n                SDL_SetKeyboardFocus(window);`n            }`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);`n#if NTDDI_VERSION >= NTDDI_WIN10`n            WINRT_OnWindowActiveState(1, (int)args->WindowActivationState);`n#endif"
         )
         $appText = $appText.Replace(
             "            if (SDL_GetKeyboardFocus() == window) {`r`n                SDL_SetKeyboardFocus(NULL);`r`n            }",
-            "            if (SDL_GetKeyboardFocus() == window) {`r`n                SDL_SetKeyboardFocus(NULL);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_LOST, 0, 0);"
+            "            if (SDL_GetKeyboardFocus() == window) {`r`n                SDL_SetKeyboardFocus(NULL);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_LOST, 0, 0);`r`n#if NTDDI_VERSION >= NTDDI_WIN10`r`n            WINRT_OnWindowActiveState(0, (int)args->WindowActivationState);`r`n#endif"
         )
         $appText = $appText.Replace(
             "            if (SDL_GetKeyboardFocus() == window) {`n                SDL_SetKeyboardFocus(NULL);`n            }",
-            "            if (SDL_GetKeyboardFocus() == window) {`n                SDL_SetKeyboardFocus(NULL);`n            }`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_LOST, 0, 0);"
+            "            if (SDL_GetKeyboardFocus() == window) {`n                SDL_SetKeyboardFocus(NULL);`n            }`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_LOST, 0, 0);`n#if NTDDI_VERSION >= NTDDI_WIN10`n            WINRT_OnWindowActiveState(0, (int)args->WindowActivationState);`n#endif"
         )
 
-        $hdmi120V5Run = @'
-/* PSYCH_UWP_HDMI_120HZ_V5 */
+        $visHookOld = 'm_windowVisible = args->Visible;'
+        $visHookNew = @'
+m_windowVisible = args->Visible;
+#if NTDDI_VERSION >= NTDDI_WIN10
+    WINRT_OnVisibilityState(args->Visible ? 1 : 0);
+#endif
+'@
+        if (-not $appText.Contains($visHookOld)) {
+            throw "[Patch Failed] Could not find m_windowVisible hook in $sdlWinrtAppCpp"
+        }
+        $appText = $appText.Replace($visHookOld, $visHookNew.Trim())
+
+        $hdmi120V6Run = @'
+/* PSYCH_UWP_HDMI_120HZ_V6 */
+#include <cstdio>
+#include <cstdarg>
+#include <cstring>
+#if NTDDI_VERSION >= NTDDI_WIN10
+#include <fileapifromapp.h>
+#endif
+
 extern "C" {
 volatile int WINRT_ActiveRefreshRateHz = 60;
 volatile int WINRT_TargetRefreshRateHz = 60;
+volatile int WINRT_ConfirmedHdmiHz = 0;
 }
 
 #if NTDDI_VERSION >= NTDDI_WIN10
+static INIT_ONCE g_fpsLogOnce = INIT_ONCE_STATIC_INIT;
+static CRITICAL_SECTION g_fpsLogLock;
+static ULONGLONG g_fpsLogStartTick = 0;
+static ULONGLONG g_fpsLogPathTick = 0;
+static std::wstring g_fpsLogPath;
+static std::wstring g_fpsLogTruncatedPath;
+static DWORD g_fpsLogBytes = 0;
+static const DWORD WINRT_FPS_LOG_MAX_BYTES = 262144;
+
+static BOOL CALLBACK WINRT_InitFpsLogCb(PINIT_ONCE, PVOID, PVOID*)
+{
+    InitializeCriticalSection(&g_fpsLogLock);
+    g_fpsLogStartTick = GetTickCount64();
+    return TRUE;
+}
+
+static std::wstring WINRT_ResolveFpsLogPath()
+{
+    const ULONGLONG now = GetTickCount64();
+    if (!g_fpsLogPath.empty() && (now - g_fpsLogPathTick) < 15000ULL) {
+        return g_fpsLogPath;
+    }
+    g_fpsLogPathTick = now;
+
+    const wchar_t driveOrder[] = L"DEFGHIJKMNOPQRSUVWYZ";
+    for (size_t i = 0; driveOrder[i] != 0; ++i) {
+        std::wstring xboxDir = std::wstring(1, driveOrder[i]) + L":\\xbox";
+        WIN32_FILE_ATTRIBUTE_DATA fad = {};
+        if (GetFileAttributesExFromAppW(xboxDir.c_str(), GetFileExInfoStandard, &fad) &&
+            (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            g_fpsLogPath = xboxDir + L"\\xbox_fps_debug.log";
+            return g_fpsLogPath;
+        }
+        if (GetFileAttributesExW(xboxDir.c_str(), GetFileExInfoStandard, &fad) &&
+            (fad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            g_fpsLogPath = xboxDir + L"\\xbox_fps_debug.log";
+            return g_fpsLogPath;
+        }
+    }
+
+    try {
+        auto localFolder = Windows::Storage::ApplicationData::Current->LocalFolder;
+        if (localFolder != nullptr && localFolder->Path != nullptr) {
+            std::wstring lp = localFolder->Path->Data();
+            while (lp.size() > 3 && lp.back() == L'\\') lp.pop_back();
+            g_fpsLogPath = lp + L"\\xbox_fps_debug.log";
+            return g_fpsLogPath;
+        }
+    } catch (...) {}
+    return L"";
+}
+
+extern "C" void WINRT_FpsLogLine(const char* msg)
+{
+    if (!msg || !msg[0]) return;
+    InitOnceExecuteOnce(&g_fpsLogOnce, WINRT_InitFpsLogCb, nullptr, nullptr);
+
+    char outBuf[768];
+    const ULONGLONG relMs = GetTickCount64() - g_fpsLogStartTick;
+    int len = _snprintf_s(outBuf, sizeof(outBuf), _TRUNCATE, "[+%llums] %s\r\n", (unsigned long long)relMs, msg);
+    if (len <= 0) return;
+    const DWORD byteLen = (len >= (int)sizeof(outBuf)) ? (DWORD)(sizeof(outBuf) - 1) : (DWORD)len;
+
+    EnterCriticalSection(&g_fpsLogLock);
+    if (g_fpsLogBytes < WINRT_FPS_LOG_MAX_BYTES) {
+        std::wstring path = WINRT_ResolveFpsLogPath();
+        if (!path.empty()) {
+            DWORD disp = OPEN_ALWAYS;
+            if (g_fpsLogTruncatedPath != path) {
+                disp = CREATE_ALWAYS;
+                g_fpsLogTruncatedPath = path;
+                g_fpsLogBytes = 0;
+            }
+            CREATEFILE2_EXTENDED_PARAMETERS ext = {};
+            ext.dwSize = sizeof(ext);
+            ext.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+            ext.dwFileFlags = FILE_FLAG_SEQUENTIAL_SCAN;
+            HANDLE h = CreateFile2FromAppW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, disp, &ext);
+            if (h != INVALID_HANDLE_VALUE) {
+                LARGE_INTEGER zero = {};
+                SetFilePointerEx(h, zero, nullptr, FILE_END);
+                DWORD written = 0;
+                WriteFile(h, outBuf, byteLen, &written, nullptr);
+                g_fpsLogBytes += written;
+                CloseHandle(h);
+            }
+        }
+    }
+    LeaveCriticalSection(&g_fpsLogLock);
+}
+
+static void WINRT_FpsLogf(const char* fmt, ...)
+{
+    char buf[640];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf_s(buf, sizeof(buf), _TRUNCATE, fmt, args);
+    va_end(args);
+    WINRT_FpsLogLine(buf);
+}
+
 static volatile LONG g_winrtHdmiSeq = 0;
+static volatile LONG g_winrtHdmiPending = 0;
+static volatile LONG g_winrtHdmiRetryCount = 0;
+static volatile LONG g_winrtHdmiExhausted = 0;
+static volatile LONG g_winrtHdmiLastAttemptTarget = 0;
+static volatile ULONGLONG g_winrtHdmiLastTryTick = 0;
+static bool g_winrtHdmiModesLogged = false;
+static const LONG WINRT_HDMI_MAX_RETRIES = 3;
+static const ULONGLONG WINRT_HDMI_RETRY_COOLDOWN_MS = 3000ULL;
 
 static void WINRT_UpdateSDLDisplayRefreshRate(int hz)
 {
@@ -1462,183 +1591,472 @@ static void WINRT_UpdateSDLDisplayRefreshRate(int hz)
     }
 }
 
-static bool WINRT_IsCleanSdrModeForHz(Windows::Graphics::Display::Core::HdmiDisplayMode^ cur, int targetHz)
+static bool WINRT_HzMatches(double actualHz, int targetHz)
 {
-    const double minHz = (double)targetHz - 2.0;
-    const double maxHz = (double)targetHz + 1.0;
-    return (cur != nullptr &&
-            cur->RefreshRate >= minHz &&
-            cur->RefreshRate <= maxHz &&
-            cur->ColorSpace != Windows::Graphics::Display::Core::HdmiDisplayColorSpace::BT2020);
+    return (actualHz >= (double)targetHz - 2.0 && actualHz <= (double)targetHz + 1.0);
 }
 
-static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBestRefreshRequest(int targetHz, int attempt)
+static bool WINRT_SameHdmiMode(
+    Windows::Graphics::Display::Core::HdmiDisplayMode^ a,
+    Windows::Graphics::Display::Core::HdmiDisplayMode^ b)
 {
+    if (a == nullptr || b == nullptr) return false;
+    return a->ResolutionWidthInRawPixels == b->ResolutionWidthInRawPixels &&
+           a->ResolutionHeightInRawPixels == b->ResolutionHeightInRawPixels &&
+           a->RefreshRate == b->RefreshRate &&
+           a->BitsPerPixel == b->BitsPerPixel &&
+           a->PixelEncoding == b->PixelEncoding &&
+           a->ColorSpace == b->ColorSpace;
+}
+
+static void WINRT_LogHdmiModesOnce(Windows::Graphics::Display::Core::HdmiDisplayInformation^ hdmi)
+{
+    if (g_winrtHdmiModesLogged) return;
+    g_winrtHdmiModesLogged = true;
+    if (hdmi == nullptr) {
+        WINRT_FpsLogLine("hdmi_modes hdmi=null");
+        return;
+    }
+    try {
+        auto cur = hdmi->GetCurrentDisplayMode();
+        if (cur != nullptr) {
+            WINRT_FpsLogf(
+                "hdmi_cur %ux%u @%.3fHz bpp=%u enc=%d cs=%d sdrLum=%d stereo=%d",
+                (unsigned)cur->ResolutionWidthInRawPixels,
+                (unsigned)cur->ResolutionHeightInRawPixels,
+                cur->RefreshRate,
+                (unsigned)cur->BitsPerPixel,
+                (int)cur->PixelEncoding,
+                (int)cur->ColorSpace,
+                cur->IsSdrLuminanceSupported ? 1 : 0,
+                cur->StereoEnabled ? 1 : 0
+            );
+        } else {
+            WINRT_FpsLogLine("hdmi_cur null");
+        }
+        auto modes = hdmi->GetSupportedDisplayModes();
+        if (modes == nullptr || modes->Size == 0) {
+            WINRT_FpsLogLine("hdmi_modes count=0");
+            return;
+        }
+        unsigned int count120 = 0;
+        for (unsigned int i = 0; i < modes->Size; ++i) {
+            auto m = modes->GetAt(i);
+            if (m != nullptr && m->RefreshRate >= 110.0) ++count120;
+        }
+        WINRT_FpsLogf("hdmi_modes total=%u ge110Hz=%u", (unsigned)modes->Size, count120);
+        unsigned int logged = 0;
+        for (unsigned int i = 0; i < modes->Size && logged < 16; ++i) {
+            auto m = modes->GetAt(i);
+            if (m == nullptr) continue;
+            if (count120 > 0) {
+                if (m->RefreshRate < 110.0) continue;
+            } else {
+                if (m->RefreshRate < 50.0 || m->RefreshRate > 65.0) continue;
+                if (logged >= 6) break;
+            }
+            WINRT_FpsLogf(
+                "hdmi_mode[%u] %ux%u @%.3fHz bpp=%u enc=%d cs=%d sdrLum=%d stereo=%d",
+                i,
+                (unsigned)m->ResolutionWidthInRawPixels,
+                (unsigned)m->ResolutionHeightInRawPixels,
+                m->RefreshRate,
+                (unsigned)m->BitsPerPixel,
+                (int)m->PixelEncoding,
+                (int)m->ColorSpace,
+                m->IsSdrLuminanceSupported ? 1 : 0,
+                m->StereoEnabled ? 1 : 0
+            );
+            ++logged;
+        }
+    } catch (Platform::Exception^ ex) {
+        WINRT_FpsLogf("hdmi_modes_ex hr=0x%08X", (unsigned)ex->HResult);
+    } catch (...) {
+        WINRT_FpsLogLine("hdmi_modes_ex unknown");
+    }
+}
+
+static Windows::Foundation::IAsyncOperation<bool>^ WINRT_StartBestRefreshRequest(
+    int targetHz,
+    int attempt,
+    int* outStatus)
+{
+    if (outStatus) *outStatus = -4;
     try {
         auto hdmi = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
-        if (hdmi == nullptr) return nullptr;
-        auto cur = hdmi->GetCurrentDisplayMode();
-        if (WINRT_IsCleanSdrModeForHz(cur, targetHz)) {
-            WINRT_UpdateSDLDisplayRefreshRate(targetHz);
+        if (hdmi == nullptr) {
+            if (outStatus) *outStatus = -1;
             return nullptr;
+        }
+        WINRT_LogHdmiModesOnce(hdmi);
+
+        auto cur = hdmi->GetCurrentDisplayMode();
+        if (cur != nullptr && WINRT_HzMatches(cur->RefreshRate, targetHz)) {
+            if (cur->ColorSpace != Windows::Graphics::Display::Core::HdmiDisplayColorSpace::BT2020 || attempt >= 2) {
+                WINRT_ConfirmedHdmiHz = targetHz;
+                WINRT_UpdateSDLDisplayRefreshRate(targetHz);
+                WINRT_FpsLogf("hdmi_already_ok target=%d curHz=%.3f cs=%d", targetHz, cur->RefreshRate, (int)cur->ColorSpace);
+                if (outStatus) *outStatus = 1;
+                return nullptr;
+            }
         }
 
         auto modes = hdmi->GetSupportedDisplayModes();
-        if (modes == nullptr || modes->Size == 0) return nullptr;
+        if (modes == nullptr || modes->Size == 0) {
+            if (outStatus) *outStatus = -2;
+            return nullptr;
+        }
 
         const double minHz = (double)targetHz - 2.0;
         const double maxHz = (double)targetHz + 1.0;
         const double exactHzMin = (double)targetHz - 0.05;
 
-        Windows::Graphics::Display::Core::HdmiDisplayMode^ best1 = nullptr;
-        Windows::Graphics::Display::Core::HdmiDisplayMode^ best2 = nullptr;
-        int score1 = -1;
-        int score2 = -1;
+        Windows::Graphics::Display::Core::HdmiDisplayMode^ bestSdr1 = nullptr;
+        Windows::Graphics::Display::Core::HdmiDisplayMode^ bestSdr2 = nullptr;
+        Windows::Graphics::Display::Core::HdmiDisplayMode^ bestMatchCur = nullptr;
+        Windows::Graphics::Display::Core::HdmiDisplayMode^ bestAny = nullptr;
+        int scoreSdr1 = -1;
+        int scoreSdr2 = -1;
+        int scoreMatchCur = -1;
+        int scoreAny = -1;
 
         for (unsigned int i = 0; i < modes->Size; ++i) {
             auto m = modes->GetAt(i);
-            if (m == nullptr) continue;
-            if (m->StereoEnabled) continue;
+            if (m == nullptr || m->StereoEnabled) continue;
             if (m->RefreshRate < minHz || m->RefreshRate > maxHz) continue;
 
-            int score = 0;
-            if (m->IsSdrLuminanceSupported) {
-                score += 50000;
-            }
+            int sdrScore = 0;
+            if (m->IsSdrLuminanceSupported) sdrScore += 50000;
             if (cur != nullptr &&
                 m->ResolutionWidthInRawPixels == cur->ResolutionWidthInRawPixels &&
                 m->ResolutionHeightInRawPixels == cur->ResolutionHeightInRawPixels) {
-                score += 40000;
+                sdrScore += 40000;
             } else if (m->ResolutionHeightInRawPixels >= 1080) {
-                score += (int)m->ResolutionHeightInRawPixels * 2;
+                sdrScore += (int)m->ResolutionHeightInRawPixels * 2;
             } else {
-                score += (int)m->ResolutionHeightInRawPixels;
+                sdrScore += (int)m->ResolutionHeightInRawPixels;
             }
-            if (cur != nullptr && m->PixelEncoding == cur->PixelEncoding) score += 2000;
-            if (m->BitsPerPixel == 24) {
-                score += 1500;
-            } else if (cur != nullptr && m->BitsPerPixel == cur->BitsPerPixel) {
-                score += 500;
-            }
-            if (m->ColorSpace != Windows::Graphics::Display::Core::HdmiDisplayColorSpace::BT2020) {
-                score += 1000;
-            }
-            if (m->RefreshRate >= exactHzMin) score += 10;
+            if (cur != nullptr && m->PixelEncoding == cur->PixelEncoding) sdrScore += 2000;
+            if (m->BitsPerPixel == 24) sdrScore += 1500;
+            else if (cur != nullptr && m->BitsPerPixel == cur->BitsPerPixel) sdrScore += 500;
+            if (m->ColorSpace != Windows::Graphics::Display::Core::HdmiDisplayColorSpace::BT2020) sdrScore += 1000;
+            if (m->RefreshRate >= exactHzMin) sdrScore += 10;
 
-            if (score > score1) {
-                score2 = score1;
-                best2 = best1;
-                score1 = score;
-                best1 = m;
-            } else if (score > score2) {
-                score2 = score;
-                best2 = m;
+            if (sdrScore > scoreSdr1) {
+                scoreSdr2 = scoreSdr1;
+                bestSdr2 = bestSdr1;
+                scoreSdr1 = sdrScore;
+                bestSdr1 = m;
+            } else if (sdrScore > scoreSdr2) {
+                scoreSdr2 = sdrScore;
+                bestSdr2 = m;
+            }
+
+            int matchScore = 0;
+            if (cur != nullptr) {
+                if (m->ResolutionWidthInRawPixels == cur->ResolutionWidthInRawPixels &&
+                    m->ResolutionHeightInRawPixels == cur->ResolutionHeightInRawPixels) matchScore += 40000;
+                if (m->ColorSpace == cur->ColorSpace) matchScore += 20000;
+                if (m->PixelEncoding == cur->PixelEncoding) matchScore += 10000;
+                if (m->BitsPerPixel == cur->BitsPerPixel) matchScore += 5000;
+            }
+            matchScore += (int)m->ResolutionHeightInRawPixels;
+            if (m->RefreshRate >= exactHzMin) matchScore += 10;
+            if (matchScore > scoreMatchCur) {
+                scoreMatchCur = matchScore;
+                bestMatchCur = m;
+            }
+
+            int anyScore = (int)m->ResolutionHeightInRawPixels * 2 + (m->RefreshRate >= exactHzMin ? 10 : 0);
+            if (bestAny == nullptr || anyScore > scoreAny) {
+                scoreAny = anyScore;
+                bestAny = m;
             }
         }
 
-        if (best1 == nullptr) return nullptr;
-        if (attempt == 0) {
-            return hdmi->RequestSetCurrentDisplayModeAsync(
-                best1,
-                Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
-            );
+        if (bestSdr1 == nullptr && bestMatchCur == nullptr && bestAny == nullptr) {
+            if (outStatus) *outStatus = -3;
+            return nullptr;
         }
-        if (attempt == 1) {
-            auto chosen = (best2 != nullptr) ? best2 : best1;
+
+        Windows::Graphics::Display::Core::HdmiDisplayMode^ chosen = nullptr;
+        bool useHdrNone = false;
+        if (attempt == 0 && bestSdr1 != nullptr) {
+            chosen = bestSdr1;
+            useHdrNone = true;
+        } else if (attempt == 1 && bestSdr2 != nullptr && !WINRT_SameHdmiMode(bestSdr2, bestSdr1)) {
+            chosen = bestSdr2;
+            useHdrNone = true;
+        } else if (attempt == 2 && bestMatchCur != nullptr) {
+            chosen = bestMatchCur;
+            useHdrNone = false;
+        } else if (attempt == 3 && bestAny != nullptr && !WINRT_SameHdmiMode(bestAny, bestMatchCur)) {
+            chosen = bestAny;
+            useHdrNone = false;
+        } else {
+            if (outStatus) *outStatus = -3;
+            return nullptr;
+        }
+
+        WINRT_FpsLogf(
+            "hdmi_req target=%d att=%d hdrNone=%d mode=%ux%u @%.3fHz bpp=%u enc=%d cs=%d",
+            targetHz,
+            attempt,
+            useHdrNone ? 1 : 0,
+            (unsigned)chosen->ResolutionWidthInRawPixels,
+            (unsigned)chosen->ResolutionHeightInRawPixels,
+            chosen->RefreshRate,
+            (unsigned)chosen->BitsPerPixel,
+            (int)chosen->PixelEncoding,
+            (int)chosen->ColorSpace
+        );
+        if (outStatus) *outStatus = 0;
+        if (useHdrNone) {
             return hdmi->RequestSetCurrentDisplayModeAsync(
                 chosen,
                 Windows::Graphics::Display::Core::HdmiDisplayHdrOption::None
             );
         }
-        return hdmi->RequestSetCurrentDisplayModeAsync(best1);
-    } catch (...) {}
+        return hdmi->RequestSetCurrentDisplayModeAsync(chosen);
+    } catch (Platform::Exception^ ex) {
+        WINRT_FpsLogf("hdmi_req_ex target=%d att=%d hr=0x%08X", targetHz, attempt, (unsigned)ex->HResult);
+        if (outStatus) *outStatus = -4;
+    } catch (...) {
+        WINRT_FpsLogf("hdmi_req_ex target=%d att=%d unknown", targetHz, attempt);
+        if (outStatus) *outStatus = -4;
+    }
     return nullptr;
+}
+
+static void WINRT_RunHdmiAttemptOnUi(
+    LONG seq,
+    int normHz,
+    int attempt,
+    Windows::UI::Core::CoreDispatcher^ disp)
+{
+    if (seq != g_winrtHdmiSeq) return;
+    if (attempt > 3) {
+        InterlockedExchange(&g_winrtHdmiPending, 0);
+        if (g_winrtHdmiRetryCount >= WINRT_HDMI_MAX_RETRIES) {
+            InterlockedExchange(&g_winrtHdmiExhausted, 1);
+            WINRT_FpsLogf("hdmi_exhausted target=%d retries=%ld", normHz, g_winrtHdmiRetryCount);
+        }
+        return;
+    }
+
+    int startStatus = -4;
+    auto op = WINRT_StartBestRefreshRequest(normHz, attempt, &startStatus);
+    if (op == nullptr) {
+        if (startStatus == 1) {
+            InterlockedExchange(&g_winrtHdmiPending, 0);
+            InterlockedExchange(&g_winrtHdmiExhausted, 0);
+            return;
+        }
+        if (startStatus == -3 && attempt < 3) {
+            WINRT_RunHdmiAttemptOnUi(seq, normHz, attempt + 1, disp);
+            return;
+        }
+        InterlockedExchange(&g_winrtHdmiPending, 0);
+        if (startStatus == -2 || startStatus == -3) {
+            InterlockedExchange(&g_winrtHdmiExhausted, 1);
+            WINRT_FpsLogf("hdmi_abort target=%d status=%d", normHz, startStatus);
+        } else {
+            WINRT_FpsLogf("hdmi_defer target=%d status=%d", normHz, startStatus);
+        }
+        return;
+    }
+
+    op->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
+        [seq, normHz, attempt, disp](Windows::Foundation::IAsyncOperation<bool>^ info, Windows::Foundation::AsyncStatus st) {
+            auto continueOnUi = [seq, normHz, attempt, disp, info, st]() {
+                if (seq != g_winrtHdmiSeq) return;
+                bool ok = false;
+                if (st == Windows::Foundation::AsyncStatus::Completed) {
+                    try { ok = info->GetResults(); } catch (...) {}
+                }
+                double curHz = 0.0;
+                unsigned int curW = 0, curH = 0;
+                int curCs = -1;
+                unsigned int curBpp = 0;
+                try {
+                    auto hdmi = Windows::Graphics::Display::Core::HdmiDisplayInformation::GetForCurrentView();
+                    if (hdmi != nullptr) {
+                        auto cur = hdmi->GetCurrentDisplayMode();
+                        if (cur != nullptr) {
+                            curHz = cur->RefreshRate;
+                            curW = cur->ResolutionWidthInRawPixels;
+                            curH = cur->ResolutionHeightInRawPixels;
+                            curCs = (int)cur->ColorSpace;
+                            curBpp = cur->BitsPerPixel;
+                        }
+                    }
+                } catch (...) {}
+
+                WINRT_FpsLogf(
+                    "hdmi_done target=%d att=%d st=%d ok=%d cur=%.3fHz %ux%u cs=%d bpp=%u",
+                    normHz, attempt, (int)st, ok ? 1 : 0, curHz, curW, curH, curCs, curBpp
+                );
+
+                if (ok && (curHz <= 0.0 || WINRT_HzMatches(curHz, normHz))) {
+                    WINRT_ConfirmedHdmiHz = normHz;
+                    WINRT_UpdateSDLDisplayRefreshRate(normHz);
+                    InterlockedExchange(&g_winrtHdmiPending, 0);
+                    InterlockedExchange(&g_winrtHdmiExhausted, 0);
+                    return;
+                }
+                WINRT_RunHdmiAttemptOnUi(seq, normHz, attempt + 1, disp);
+            };
+
+            if (disp != nullptr && !disp->HasThreadAccess) {
+                try {
+                    disp->RunAsync(
+                        Windows::UI::Core::CoreDispatcherPriority::Normal,
+                        ref new Windows::UI::Core::DispatchedHandler(continueOnUi)
+                    );
+                    return;
+                } catch (...) {
+                    WINRT_FpsLogf("hdmi_dispatch_fail target=%d att=%d", normHz, attempt);
+                }
+            }
+            continueOnUi();
+        }
+    );
+}
+
+extern "C" void WINRT_RequestRefreshRateEx(int targetHz, int force)
+{
+    const int normHz = (targetHz >= 115) ? 120 : 60;
+    const int prevTarget = WINRT_TargetRefreshRateHz;
+    WINRT_TargetRefreshRateHz = normHz;
+
+    if (force || prevTarget != normHz || g_winrtHdmiLastAttemptTarget != normHz) {
+        InterlockedExchange(&g_winrtHdmiLastAttemptTarget, normHz);
+        InterlockedExchange(&g_winrtHdmiRetryCount, 0);
+        InterlockedExchange(&g_winrtHdmiExhausted, 0);
+    }
+
+    if (!force) {
+        if (WINRT_ConfirmedHdmiHz == normHz) return;
+        if (g_winrtHdmiPending != 0) return;
+        if (g_winrtHdmiExhausted != 0) return;
+        const ULONGLONG now = GetTickCount64();
+        if (g_winrtHdmiLastTryTick != 0 && (now - g_winrtHdmiLastTryTick) < WINRT_HDMI_RETRY_COOLDOWN_MS) {
+            return;
+        }
+        if (g_winrtHdmiRetryCount >= WINRT_HDMI_MAX_RETRIES) {
+            InterlockedExchange(&g_winrtHdmiExhausted, 1);
+            return;
+        }
+    }
+
+    CoreWindow^ win = nullptr;
+    try { win = CoreWindow::GetForCurrentThread(); } catch (...) {}
+    if (win == nullptr) {
+        WINRT_FpsLogf("hdmi_defer no_corewindow target=%d force=%d", normHz, force ? 1 : 0);
+        return;
+    }
+
+    const ULONGLONG now = GetTickCount64();
+    g_winrtHdmiLastTryTick = now;
+    if (!force) {
+        InterlockedIncrement(&g_winrtHdmiRetryCount);
+    }
+    const LONG seq = InterlockedIncrement(&g_winrtHdmiSeq);
+    InterlockedExchange(&g_winrtHdmiPending, 1);
+    WINRT_RunHdmiAttemptOnUi(seq, normHz, 0, win->Dispatcher);
 }
 
 extern "C" void WINRT_RequestRefreshRateAsync(int targetHz)
 {
-    const int normHz = (targetHz >= 115) ? 120 : 60;
-    WINRT_TargetRefreshRateHz = normHz;
-    const LONG seq = InterlockedIncrement(&g_winrtHdmiSeq);
-    try {
-        CoreWindow^ win = CoreWindow::GetForCurrentThread();
-        if (win == nullptr) return;
-        auto op = WINRT_StartBestRefreshRequest(normHz, 0);
-        if (op != nullptr) {
-            op->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
-                [seq, normHz](Windows::Foundation::IAsyncOperation<bool>^ info, Windows::Foundation::AsyncStatus st) {
-                    if (seq != g_winrtHdmiSeq) return;
-                    bool ok = false;
-                    if (st == Windows::Foundation::AsyncStatus::Completed) {
-                        try { ok = info->GetResults(); } catch (...) {}
-                    }
-                    if (ok) {
-                        WINRT_UpdateSDLDisplayRefreshRate(normHz);
-                    } else {
-                        try {
-                            auto op2 = WINRT_StartBestRefreshRequest(normHz, 1);
-                            if (op2 != nullptr) {
-                                op2->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
-                                    [seq, normHz](Windows::Foundation::IAsyncOperation<bool>^ info2, Windows::Foundation::AsyncStatus st2) {
-                                        if (seq != g_winrtHdmiSeq) return;
-                                        bool ok2 = false;
-                                        if (st2 == Windows::Foundation::AsyncStatus::Completed) {
-                                            try { ok2 = info2->GetResults(); } catch (...) {}
-                                        }
-                                        if (ok2) {
-                                            WINRT_UpdateSDLDisplayRefreshRate(normHz);
-                                        } else {
-                                            try {
-                                                auto op3 = WINRT_StartBestRefreshRequest(normHz, 2);
-                                                if (op3 != nullptr) {
-                                                    op3->Completed = ref new Windows::Foundation::AsyncOperationCompletedHandler<bool>(
-                                                        [seq, normHz](Windows::Foundation::IAsyncOperation<bool>^ info3, Windows::Foundation::AsyncStatus st3) {
-                                                            if (seq != g_winrtHdmiSeq) return;
-                                                            if (st3 == Windows::Foundation::AsyncStatus::Completed) {
-                                                                try { if (info3->GetResults()) WINRT_UpdateSDLDisplayRefreshRate(normHz); } catch (...) {}
-                                                            }
-                                                        });
-                                                }
-                                            } catch (...) {}
-                                        }
-                                    });
-                            }
-                        } catch (...) {}
-                    }
-                });
-        }
-    } catch (...) {}
+    WINRT_RequestRefreshRateEx(targetHz, 1);
+}
+
+extern "C" int WINRT_GetConfirmedHdmiHz()
+{
+    return WINRT_ConfirmedHdmiHz;
+}
+
+extern "C" int WINRT_GetHdmiAttemptsExhausted()
+{
+    return (int)g_winrtHdmiExhausted;
+}
+
+static void WINRT_RetryRefreshRateIfNeeded(const char* reason)
+{
+    const int targetHz = WINRT_TargetRefreshRateHz;
+    if (WINRT_ConfirmedHdmiHz != targetHz) {
+        WINRT_FpsLogf("hdmi_retry reason=%s target=%d conf=%d", reason ? reason : "?", targetHz, WINRT_ConfirmedHdmiHz);
+        WINRT_RequestRefreshRateEx(targetHz, 0);
+    }
+}
+
+extern "C" void WINRT_OnVisibilityState(int visible)
+{
+    WINRT_FpsLogf("vis=%d targetHz=%d confHz=%d", visible, WINRT_TargetRefreshRateHz, WINRT_ConfirmedHdmiHz);
+    if (visible) {
+        InterlockedExchange(&g_winrtHdmiExhausted, 0);
+        InterlockedExchange(&g_winrtHdmiRetryCount, 0);
+        WINRT_RetryRefreshRateIfNeeded("visibility");
+    }
+}
+
+extern "C" void WINRT_OnWindowActiveState(int active, int state)
+{
+    WINRT_FpsLogf("act=%d state=%d targetHz=%d confHz=%d", active, state, WINRT_TargetRefreshRateHz, WINRT_ConfirmedHdmiHz);
+    if (active) {
+        InterlockedExchange(&g_winrtHdmiExhausted, 0);
+        InterlockedExchange(&g_winrtHdmiRetryCount, 0);
+        WINRT_RetryRefreshRateIfNeeded("activated");
+    }
 }
 
 extern "C" void WINRT_Request120HzAsync()
 {
-    WINRT_RequestRefreshRateAsync(120);
+    WINRT_RequestRefreshRateEx(120, 1);
 }
 #else
+extern "C" void WINRT_FpsLogLine(const char*) {}
+extern "C" void WINRT_RequestRefreshRateEx(int, int) {}
 extern "C" void WINRT_RequestRefreshRateAsync(int) {}
+extern "C" int WINRT_GetConfirmedHdmiHz() { return 0; }
+extern "C" int WINRT_GetHdmiAttemptsExhausted() { return 1; }
+extern "C" void WINRT_OnVisibilityState(int) {}
+extern "C" void WINRT_OnWindowActiveState(int, int) {}
 extern "C" void WINRT_Request120HzAsync() {}
 #endif
 
 void SDL_WinRTApp::Run()
 {
+    WINRT_FpsLogLine("=== Xbox FPS debug session start ===");
     SDL_SetMainReady();
 '@
-        $appText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V5Run.Trim(), 1)
+        $newAppText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V6Run.Trim(), 1)
+        if ($newAppText -eq $appText) {
+            throw "[Patch Failed] Could not inject PSYCH_UWP_HDMI_120HZ_V6 into SDL_WinRTApp::Run()"
+        }
+        $appText = $newAppText
 
         $oldResuming = 'SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);'
         $newResuming = @'
 SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);
 #if NTDDI_VERSION >= NTDDI_WIN10
-    WINRT_RequestRefreshRateAsync(WINRT_TargetRefreshRateHz);
+    WINRT_FpsLogf("resume targetHz=%d confHz=%d", WINRT_TargetRefreshRateHz, WINRT_ConfirmedHdmiHz);
+    WINRT_RequestRefreshRateEx(WINRT_TargetRefreshRateHz, 1);
 #endif
 '@
+        if (-not $appText.Contains($oldResuming)) {
+            throw "[Patch Failed] Could not find OnResuming hook in $sdlWinrtAppCpp"
+        }
         $appText = $appText.Replace($oldResuming, $newResuming.Trim())
         $appModified = $true
     }
 
     if ($appModified) {
+        if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V6") -or -not $appText.Contains("WINRT_FpsLogLine") -or -not $appText.Contains("WINRT_OnVisibilityState") -or -not $appText.Contains("WINRT_OnWindowActiveState")) {
+            throw "[Patch Failed] Incomplete V6 injection in $sdlWinrtAppCpp"
+        }
         [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + clean SDR 60/120Hz HDMI switch + FOCUS_GAINED/LOST events"
+        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + V6 verified 60/120Hz HDMI switch + UI-thread retries + xbox_fps_debug.log"
     }
 }
 
@@ -1646,9 +2064,10 @@ $sdlWinrtVideoCpp = Join-Path $limeRoot "project\lib\sdl\src\video\winrt\SDL_win
 if (Test-Path $sdlWinrtVideoCpp) {
     $vidText = [System.IO.File]::ReadAllText($sdlWinrtVideoCpp)
     if (-not $vidText.Contains("WINRT_ActiveRefreshRateHz")) {
-        $vidText = $vidText.Replace(
-            'extern "C"',
-            'extern "C" volatile int WINRT_ActiveRefreshRateHz;' + "`r`n" + 'extern "C"'
+        $newVidText = ([regex]'extern "C"').Replace(
+            $vidText,
+            'extern "C" volatile int WINRT_ActiveRefreshRateHz;' + "`r`n" + 'extern "C"',
+            1
         )
         $oldModeCopy = 'WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);'
         $newModeCopy = @'
@@ -1657,29 +2076,33 @@ WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
             display.desktop_mode.refresh_rate = 120;
         }
 '@
-        $vidText = $vidText.Replace($oldModeCopy, $newModeCopy.Trim())
-        [System.IO.File]::WriteAllText($sdlWinrtVideoCpp, $vidText, [System.Text.UTF8Encoding]::new($false))
+        if (-not $newVidText.Contains($oldModeCopy)) {
+            throw "[Patch Failed] Could not find WINRT_DXGIModeToSDLDisplayMode in $sdlWinrtVideoCpp"
+        }
+        $newVidText = $newVidText.Replace($oldModeCopy, $newModeCopy.Trim())
+        [System.IO.File]::WriteAllText($sdlWinrtVideoCpp, $newVidText, [System.Text.UTF8Encoding]::new($false))
         Write-Host "[Patched] $sdlWinrtVideoCpp -> propagate 120Hz HDMI refresh rate to SDL_DisplayMode"
     }
 }
 
 # 6e. Patch SDLApplication.cpp:
-#     - Direct libEGL.dll eglSwapInterval(0) + ANGLE DXGI IDXGIDevice1::SetMaximumFrameLatency(2)
-#       so ANGLE SwapChain11 never throttles Present() to 60/61 FPS on 120Hz Xbox/Windows output
+#     - Verified libEGL.dll eglSwapInterval(0) (only latches true when EGL_DRAW surface is bound & EGL_TRUE returned,
+#       re-applies on surface change, queries EGL_MIN/MAX_SWAP_INTERVAL & eglGetError)
+#     - ANGLE DXGI IDXGIDevice1::SetMaximumFrameLatency(2) via eglGetProcAddress (with GetProcAddress fallback)
 #     - Validate CREATE_WAITABLE_TIMER_HIGH_RESOLUTION at startup (never fall back to 15.625ms flags=0 timer!)
-#     - Unstick Xbox Guide focus state on SHOWN/EXPOSED/gamepad activity so menu/game never stays stuck at 61 FPS
-#     - Pure QPC frame pacing without hardware VSync or VRR
+#     - Unstick Xbox Guide focus state on SHOWN/EXPOSED/gamepad activity + log state changes
+#     - Lightweight 2s summary log to <USB>:/xbox/xbox_fps_debug.log (zero per-frame disk I/O!)
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V6")) {
+    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V7")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLApplication.cpp"
-            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V6 patch"
+            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V7 patch"
             $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
         }
     }
-    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V6")) {
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V7")) {
         $winrtHeaderInject = @'
 #include <system/System.h>
 #ifdef HX_WINRT
@@ -1689,58 +2112,168 @@ if (Test-Path $sdlAppCpp) {
 #include <Windows.h>
 #include <d3d11.h>
 #include <dxgi.h>
-extern "C" void WINRT_RequestRefreshRateAsync(int targetHz);
+#include <cstdio>
+extern "C" void WINRT_FpsLogLine(const char* msg);
+extern "C" void WINRT_RequestRefreshRateEx(int targetHz, int force);
+extern "C" int WINRT_GetConfirmedHdmiHz();
+extern "C" int WINRT_GetHdmiAttemptsExhausted();
+extern "C" volatile int WINRT_ActiveRefreshRateHz;
+extern "C" volatile int WINRT_TargetRefreshRateHz;
 
 static bool g_winrtSwapZeroApplied = false;
 static bool g_winrtDxgiLatencyApplied = false;
+static void* g_winrtLastEglDpy = nullptr;
+static void* g_winrtLastEglSurf = nullptr;
+static ULONGLONG g_winrtLastSwapTryTick = 0;
+static int g_winrtSwapZeroOk = 0;
+static unsigned int g_winrtLastEglErr = 0;
+static int g_winrtLastSdlSwapInt = -999;
+static int g_winrtMinSwapInt = -1;
+static int g_winrtMaxSwapInt = -1;
+static HRESULT g_winrtDxgiLatHr = E_FAIL;
+static UINT g_winrtDxgiPrevLat = 0;
 static bool g_winrtGuideOverlayOpen = false;
+static bool g_winrtLastInBackground = false;
 static HANDLE g_winrtWaitTimer = nullptr;
 static bool g_winrtWaitTimerInit = false;
-static int g_winrtLastRequestedHdmiHz = 0;
+static double g_winrtTimerTestMs = -1.0;
+static int g_winrtDesiredHz = 0;
 
 static void WINRT_ConfigureAngleSwapChain()
 {
 	if (SDL_GL_GetCurrentContext () == NULL) return;
-	if (!g_winrtSwapZeroApplied) {
-		SDL_GL_SetSwapInterval (0);
-		static HMODULE hEgl = nullptr;
-		if (!hEgl) {
-			hEgl = LoadPackagedLibrary (L"libEGL.dll", 0);
+
+	static HMODULE hEgl = nullptr;
+	if (!hEgl) {
+		hEgl = LoadPackagedLibrary (L"libEGL.dll", 0);
+	}
+	if (!hEgl) {
+		ULONGLONG now = GetTickCount64 ();
+		if (g_winrtLastSwapTryTick == 0 || (now - g_winrtLastSwapTryTick) >= 2000ULL) {
+			g_winrtLastSwapTryTick = now;
+			WINRT_FpsLogLine ("egl_fail LoadPackagedLibrary(libEGL.dll) returned null");
 		}
-		if (hEgl) {
-			typedef void* (__stdcall *eglGetCurDpyFn)(void);
-			typedef unsigned int (__stdcall *eglSwapIntFn)(void*, int);
-			auto pGetDpy = (eglGetCurDpyFn)GetProcAddress (hEgl, "eglGetCurrentDisplay");
-			auto pSwapInt = (eglSwapIntFn)GetProcAddress (hEgl, "eglSwapInterval");
-			if (pGetDpy && pSwapInt) {
-				void* dpy = pGetDpy ();
-				if (dpy) {
-					pSwapInt (dpy, 0);
+		return;
+	}
+
+	typedef void* (__stdcall *eglGetCurDpyFn)(void);
+	typedef void* (__stdcall *eglGetCurSurfFn)(int);
+	typedef void* (__stdcall *eglGetCurCtxFn)(void);
+	typedef unsigned int (__stdcall *eglSwapIntFn)(void*, int);
+	typedef unsigned int (__stdcall *eglGetErrFn)(void);
+	typedef void* (__stdcall *eglGetProcAddrFn)(const char*);
+	typedef unsigned int (__stdcall *eglQueryCtxFn)(void*, void*, int, int*);
+	typedef unsigned int (__stdcall *eglChooseCfgFn)(void*, const int*, void**, int, int*);
+	typedef unsigned int (__stdcall *eglGetCfgAttribFn)(void*, void*, int, int*);
+	typedef unsigned int (__stdcall *eglQueryDpyAttribFn)(void*, int, intptr_t*);
+	typedef unsigned int (__stdcall *eglQueryDevAttribFn)(void*, int, intptr_t*);
+
+	static auto pGetDpy = (eglGetCurDpyFn)GetProcAddress (hEgl, "eglGetCurrentDisplay");
+	static auto pGetSurf = (eglGetCurSurfFn)GetProcAddress (hEgl, "eglGetCurrentSurface");
+	static auto pGetCtx = (eglGetCurCtxFn)GetProcAddress (hEgl, "eglGetCurrentContext");
+	static auto pSwapInt = (eglSwapIntFn)GetProcAddress (hEgl, "eglSwapInterval");
+	static auto pGetErr = (eglGetErrFn)GetProcAddress (hEgl, "eglGetError");
+	static auto pGetProc = (eglGetProcAddrFn)GetProcAddress (hEgl, "eglGetProcAddress");
+	static auto pQryCtx = (eglQueryCtxFn)GetProcAddress (hEgl, "eglQueryContext");
+	static auto pChooseCfg = (eglChooseCfgFn)GetProcAddress (hEgl, "eglChooseConfig");
+	static auto pGetCfgAttrib = (eglGetCfgAttribFn)GetProcAddress (hEgl, "eglGetConfigAttrib");
+
+	void* dpy = pGetDpy ? pGetDpy () : nullptr;
+	void* surf = pGetSurf ? pGetSurf (0x3059 /* EGL_DRAW */) : nullptr;
+	if (!dpy || !surf) {
+		g_winrtSwapZeroApplied = false;
+		ULONGLONG now = GetTickCount64 ();
+		if (g_winrtLastSwapTryTick == 0 || (now - g_winrtLastSwapTryTick) >= 2000ULL) {
+			g_winrtLastSwapTryTick = now;
+			char b[160];
+			snprintf (b, sizeof (b), "egl_wait dpy=%p surf=%p", dpy, surf);
+			WINRT_FpsLogLine (b);
+		}
+		return;
+	}
+
+	if (dpy != g_winrtLastEglDpy || surf != g_winrtLastEglSurf) {
+		g_winrtSwapZeroApplied = false;
+		g_winrtLastEglDpy = dpy;
+		g_winrtLastEglSurf = surf;
+	}
+
+	if (!g_winrtSwapZeroApplied) {
+		ULONGLONG now = GetTickCount64 ();
+		if (g_winrtSwapZeroOk == 0 && g_winrtLastSwapTryTick != 0 && (now - g_winrtLastSwapTryTick) < 500ULL) {
+			return;
+		}
+		g_winrtLastSwapTryTick = now;
+
+		int sdlRet = SDL_GL_SetSwapInterval (0);
+		unsigned int eglOk = 0;
+		unsigned int eglErr = 0;
+		if (pSwapInt) {
+			eglOk = pSwapInt (dpy, 0);
+			eglErr = pGetErr ? pGetErr () : 0;
+		}
+		g_winrtLastSdlSwapInt = SDL_GL_GetSwapInterval ();
+		g_winrtSwapZeroOk = (eglOk == 1) ? 1 : 0;
+		g_winrtLastEglErr = eglErr;
+
+		if (pGetCtx && pQryCtx && pChooseCfg && pGetCfgAttrib) {
+			void* ctx = pGetCtx ();
+			int cfgId = 0;
+			if (ctx && pQryCtx (dpy, ctx, 0x3028 /* EGL_CONFIG_ID */, &cfgId)) {
+				const int attribs[] = { 0x3028, cfgId, 0x3038 /* EGL_NONE */ };
+				void* cfg = nullptr;
+				int numCfg = 0;
+				if (pChooseCfg (dpy, attribs, &cfg, 1, &numCfg) && numCfg > 0 && cfg) {
+					pGetCfgAttrib (dpy, cfg, 0x303B /* EGL_MIN_SWAP_INTERVAL */, &g_winrtMinSwapInt);
+					pGetCfgAttrib (dpy, cfg, 0x303C /* EGL_MAX_SWAP_INTERVAL */, &g_winrtMaxSwapInt);
 				}
 			}
-			if (!g_winrtDxgiLatencyApplied) {
-				typedef unsigned int (__stdcall *eglQueryDpyAttribFn)(void*, int, intptr_t*);
-				typedef unsigned int (__stdcall *eglQueryDevAttribFn)(void*, int, intptr_t*);
-				auto pQryDpy = (eglQueryDpyAttribFn)GetProcAddress (hEgl, "eglQueryDisplayAttribEXT");
-				auto pQryDev = (eglQueryDevAttribFn)GetProcAddress (hEgl, "eglQueryDeviceAttribEXT");
-				void* dpy = pGetDpy ? pGetDpy () : nullptr;
-				if (pQryDpy && pQryDev && dpy) {
-					intptr_t eglDev = 0;
-					intptr_t d3dDevPtr = 0;
-					if (pQryDpy (dpy, 0x322C /* EGL_DEVICE_EXT */, &eglDev) && eglDev != 0 &&
-					    pQryDev ((void*)eglDev, 0x33A1 /* EGL_D3D11_DEVICE_ANGLE */, &d3dDevPtr) && d3dDevPtr != 0) {
-						IUnknown* unk = reinterpret_cast<IUnknown*> (d3dDevPtr);
-						IDXGIDevice1* dxgiDev1 = nullptr;
-						if (SUCCEEDED (unk->QueryInterface (__uuidof (IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1 != nullptr) {
-							dxgiDev1->SetMaximumFrameLatency (2);
-							dxgiDev1->Release ();
+		}
+
+		if (!g_winrtDxgiLatencyApplied) {
+			eglQueryDpyAttribFn pQryDpy = nullptr;
+			eglQueryDevAttribFn pQryDev = nullptr;
+			if (pGetProc) {
+				pQryDpy = (eglQueryDpyAttribFn)pGetProc ("eglQueryDisplayAttribEXT");
+				pQryDev = (eglQueryDevAttribFn)pGetProc ("eglQueryDeviceAttribEXT");
+			}
+			if (!pQryDpy) pQryDpy = (eglQueryDpyAttribFn)GetProcAddress (hEgl, "eglQueryDisplayAttribEXT");
+			if (!pQryDev) pQryDev = (eglQueryDevAttribFn)GetProcAddress (hEgl, "eglQueryDeviceAttribEXT");
+			if (pQryDpy && pQryDev) {
+				intptr_t eglDev = 0;
+				intptr_t d3dDevPtr = 0;
+				if (pQryDpy (dpy, 0x322C /* EGL_DEVICE_EXT */, &eglDev) && eglDev != 0 &&
+				    pQryDev ((void*)eglDev, 0x33A1 /* EGL_D3D11_DEVICE_ANGLE */, &d3dDevPtr) && d3dDevPtr != 0) {
+					IUnknown* unk = reinterpret_cast<IUnknown*> (d3dDevPtr);
+					IDXGIDevice1* dxgiDev1 = nullptr;
+					HRESULT hrQi = unk->QueryInterface (__uuidof (IDXGIDevice1), (void**)&dxgiDev1);
+					if (SUCCEEDED (hrQi) && dxgiDev1 != nullptr) {
+						UINT prevLat = 0;
+						dxgiDev1->GetMaximumFrameLatency (&prevLat);
+						g_winrtDxgiPrevLat = prevLat;
+						g_winrtDxgiLatHr = dxgiDev1->SetMaximumFrameLatency (2);
+						dxgiDev1->Release ();
+						if (SUCCEEDED (g_winrtDxgiLatHr)) {
 							g_winrtDxgiLatencyApplied = true;
 						}
+					} else {
+						g_winrtDxgiLatHr = hrQi;
 					}
 				}
 			}
 		}
-		g_winrtSwapZeroApplied = true;
+
+		if (eglOk == 1) {
+			g_winrtSwapZeroApplied = true;
+		}
+		char b[320];
+		snprintf (
+			b, sizeof (b),
+			"egl_cfg dpy=%p surf=%p sdlRet=%d sdlSi=%d eglOk=%u err=0x%X minSi=%d maxSi=%d dxgiPrev=%u dxgiHr=0x%lX",
+			dpy, surf, sdlRet, g_winrtLastSdlSwapInt, eglOk, eglErr,
+			g_winrtMinSwapInt, g_winrtMaxSwapInt, g_winrtDxgiPrevLat, (unsigned long)g_winrtDxgiLatHr
+		);
+		WINRT_FpsLogLine (b);
 	}
 }
 
@@ -1751,6 +2284,8 @@ static void WINRT_InitHighResTimerOnce (double ticksPerMs)
 	HANDLE h = CreateWaitableTimerExW (nullptr, nullptr, 0x00000002 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
 	if (!h) {
 		g_winrtWaitTimer = nullptr;
+		g_winrtTimerTestMs = -1.0;
+		WINRT_FpsLogLine ("timer_init hiRes=0 create_failed");
 		return;
 	}
 	LARGE_INTEGER dueTime;
@@ -1760,6 +2295,7 @@ static void WINRT_InitHighResTimerOnce (double ticksPerMs)
 		WaitForSingleObjectEx (h, 20, FALSE);
 	}
 	double actualMs = (double)(SDL_GetPerformanceCounter () - t0) / ticksPerMs;
+	g_winrtTimerTestMs = actualMs;
 	if (actualMs > 4.0) {
 		/* Quantized to 15.625ms by OS/Xbox sandbox: do NOT use for 8.33ms pacing */
 		CloseHandle (h);
@@ -1767,12 +2303,18 @@ static void WINRT_InitHighResTimerOnce (double ticksPerMs)
 	} else {
 		g_winrtWaitTimer = h;
 	}
+	char b[128];
+	snprintf (b, sizeof (b), "timer_init hiRes=%d testMs=%.3f", g_winrtWaitTimer ? 1 : 0, actualMs);
+	WINRT_FpsLogLine (b);
 }
 
 static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 {
 	if (!ev) return;
+	bool prev = g_winrtGuideOverlayOpen;
+	unsigned int winEv = 0;
 	if (ev->type == SDL_WINDOWEVENT) {
+		winEv = (unsigned int)ev->window.event;
 		if (ev->window.event == SDL_WINDOWEVENT_FOCUS_LOST || ev->window.event == SDL_WINDOWEVENT_MINIMIZED) {
 			g_winrtGuideOverlayOpen = true;
 		} else if (ev->window.event == SDL_WINDOWEVENT_FOCUS_GAINED || ev->window.event == SDL_WINDOWEVENT_RESTORED ||
@@ -1784,10 +2326,18 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 	           ev->type == SDL_KEYDOWN || ev->type == SDL_MOUSEBUTTONDOWN) {
 		g_winrtGuideOverlayOpen = false;
 	}
+	if (prev != g_winrtGuideOverlayOpen) {
+		char b[128];
+		snprintf (b, sizeof (b), "guide=%d ev=%u winEv=%u", g_winrtGuideOverlayOpen ? 1 : 0, (unsigned)ev->type, winEv);
+		WINRT_FpsLogLine (b);
+	}
 }
 #endif
-/* PSYCH_UWP_QPC_120_V6 */
+/* PSYCH_UWP_QPC_120_V7 */
 '@
+        if (-not $sdlAppText.Contains("#include <system/System.h>")) {
+            throw "[Patch Failed] Could not find #include <system/System.h> in $sdlAppCpp"
+        }
         $sdlAppText = $sdlAppText.Replace("#include <system/System.h>", $winrtHeaderInject.Trim())
 
         $newSetFrameRate = @'
@@ -1804,18 +2354,33 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 		}
 
 		#ifdef HX_WINRT
-		g_winrtSwapZeroApplied = false;
-		WINRT_ConfigureAngleSwapChain ();
 		const int desiredHz = (frameRate >= 115.0) ? 120 : 60;
-		if (g_winrtLastRequestedHdmiHz != desiredHz) {
-			g_winrtLastRequestedHdmiHz = desiredHz;
-			WINRT_RequestRefreshRateAsync (desiredHz);
+		const bool hzChanged = (g_winrtDesiredHz != desiredHz);
+		g_winrtDesiredHz = desiredHz;
+		g_winrtSwapZeroApplied = false;
+		g_winrtLastEglSurf = nullptr;
+		{
+			char b[160];
+			snprintf (
+				b, sizeof (b),
+				"set_fps fr=%.2f per=%.3f desiredHz=%d prevChanged=%d confHz=%d",
+				frameRate, framePeriod, desiredHz, hzChanged ? 1 : 0, WINRT_GetConfirmedHdmiHz ()
+			);
+			WINRT_FpsLogLine (b);
+		}
+		WINRT_ConfigureAngleSwapChain ();
+		if (hzChanged || WINRT_GetConfirmedHdmiHz () != desiredHz) {
+			WINRT_RequestRefreshRateEx (desiredHz, hzChanged ? 1 : 0);
 		}
 		#endif
 
 	}
 '@
-        $sdlAppText = [regex]::Replace($sdlAppText, 'void\s+SDLApplication::SetFrameRate\s*\(double\s+frameRate\)\s*\{[\s\S]*?framePeriod\s*=\s*1000\.0;\s*\}\s*\}', $newSetFrameRate.Trim(), 1)
+        $newSdlAppText = [regex]::Replace($sdlAppText, 'void\s+SDLApplication::SetFrameRate\s*\(double\s+frameRate\)\s*\{[\s\S]*?framePeriod\s*=\s*1000\.0;\s*\}\s*\}', $newSetFrameRate.Trim(), 1)
+        if ($newSdlAppText -eq $sdlAppText) {
+            throw "[Patch Failed] Could not patch SDLApplication::SetFrameRate in $sdlAppCpp"
+        }
+        $sdlAppText = $newSdlAppText
 
         $winrtUpdateBlock = @'
 	bool SDLApplication::Update () {
@@ -1829,12 +2394,25 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 			static Uint64 qpcLast = 0;
 			static double qpcNext = 0.0;
 			static double qpcDeltaCarry = 0.0;
+			static Uint64 statWinStart = 0;
+			static Uint64 statPrevFrameTick = 0;
+			static unsigned int statFrames = 0;
+			static double statFrameMsSum = 0.0;
+			static double statFrameMsMin = 99999.0;
+			static double statFrameMsMax = 0.0;
+			static double statWaitMsSum = 0.0;
+			static double statUpdMsSum = 0.0;
+			static double statUpdMsMax = 0.0;
+			static double statRenMsSum = 0.0;
+			static double statRenMsMax = 0.0;
 
 			if (qpcFreq == 0) {
 				qpcFreq = SDL_GetPerformanceFrequency ();
 				if (qpcFreq == 0) qpcFreq = 1000;
 				qpcLast = SDL_GetPerformanceCounter ();
 				qpcNext = (double)qpcLast;
+				statWinStart = qpcLast;
+				statPrevFrameTick = qpcLast;
 			}
 
 			const double ticksPerMs = (double)qpcFreq / 1000.0;
@@ -1853,22 +2431,37 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 					return active;
 			}
 
+			if (inBackground != g_winrtLastInBackground) {
+				g_winrtLastInBackground = inBackground;
+				char b[64];
+				snprintf (b, sizeof (b), "bg=%d", inBackground ? 1 : 0);
+				WINRT_FpsLogLine (b);
+			}
+
 			if (inBackground) {
 				System::GCEnterBlocking ();
 				SDL_Delay (15);
 				System::GCExitBlocking ();
 				qpcLast = SDL_GetPerformanceCounter ();
 				qpcNext = (double)qpcLast;
+				statPrevFrameTick = qpcLast;
 				return active;
 			}
 
 			/* Enforce swapInterval=0 & IDXGIDevice1 MaxFrameLatency=2 so 60/120 FPS never caps at 61 FPS */
 			WINRT_ConfigureAngleSwapChain ();
 
+			if (g_winrtDesiredHz > 0 && !g_winrtGuideOverlayOpen &&
+			    WINRT_GetConfirmedHdmiHz () != g_winrtDesiredHz &&
+			    !WINRT_GetHdmiAttemptsExhausted ()) {
+				WINRT_RequestRefreshRateEx (g_winrtDesiredHz, 0);
+			}
+
 			const double periodTicks = framePeriod * ticksPerMs;
 			Uint64 now = SDL_GetPerformanceCounter ();
 
 			if (g_winrtGuideOverlayOpen) {
+				Uint64 wt0 = now;
 				System::GCEnterBlocking ();
 				SDL_Delay (16);
 				System::GCExitBlocking ();
@@ -1880,6 +2473,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 						return active;
 				}
 				now = SDL_GetPerformanceCounter ();
+				double waitMs = (double)(now - wt0) / ticksPerMs;
 				double elapsedMs = ((double)(now - qpcLast) / ticksPerMs);
 				if (elapsedMs < 0.0) elapsedMs = 0.0;
 				if (elapsedMs > 250.0) elapsedMs = 250.0;
@@ -1890,8 +2484,48 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 				lastUpdate = currentUpdate;
 				applicationEvent.type = UPDATE;
 				applicationEvent.deltaTime = (int)elapsedMs;
+				Uint64 u0 = SDL_GetPerformanceCounter ();
 				ApplicationEvent::Dispatch (&applicationEvent);
+				Uint64 r0 = SDL_GetPerformanceCounter ();
 				RenderEvent::Dispatch (&renderEvent);
+				Uint64 r1 = SDL_GetPerformanceCounter ();
+
+				double updMs = (double)(r0 - u0) / ticksPerMs;
+				double renMs = (double)(r1 - r0) / ticksPerMs;
+				double fmMs = (double)(r1 - statPrevFrameTick) / ticksPerMs;
+				statPrevFrameTick = r1;
+				statFrames++;
+				statFrameMsSum += fmMs;
+				if (fmMs < statFrameMsMin) statFrameMsMin = fmMs;
+				if (fmMs > statFrameMsMax) statFrameMsMax = fmMs;
+				statWaitMsSum += waitMs;
+				statUpdMsSum += updMs;
+				if (updMs > statUpdMsMax) statUpdMsMax = updMs;
+				statRenMsSum += renMs;
+				if (renMs > statRenMsMax) statRenMsMax = renMs;
+				double winMs = (double)(r1 - statWinStart) / ticksPerMs;
+				if (winMs >= 2000.0 && statFrames > 0) {
+					double avg = statFrameMsSum / (double)statFrames;
+					char sb[384];
+					snprintf (
+						sb, sizeof (sb),
+						"stat f=%u avg=%.2f min=%.2f max=%.2f estFps=%.1f | wait=%.2f upd=%.2f(max %.2f) ren=%.2f(max %.2f) | per=%.2f tgtHz=%d actHz=%d confHz=%d guide=1 bg=0 hiRes=%d swapOk=%d err=0x%X sdlSi=%d minSi=%d maxSi=%d dxgiHr=0x%lX",
+						statFrames, avg, statFrameMsMin, statFrameMsMax, (avg > 0.01 ? 1000.0 / avg : 0.0),
+						statWaitMsSum / (double)statFrames,
+						statUpdMsSum / (double)statFrames, statUpdMsMax,
+						statRenMsSum / (double)statFrames, statRenMsMax,
+						framePeriod, WINRT_TargetRefreshRateHz, WINRT_ActiveRefreshRateHz, WINRT_ConfirmedHdmiHz,
+						g_winrtWaitTimer ? 1 : 0, g_winrtSwapZeroOk, g_winrtLastEglErr,
+						SDL_GL_GetSwapInterval (), g_winrtMinSwapInt, g_winrtMaxSwapInt, (unsigned long)g_winrtDxgiLatHr
+					);
+					WINRT_FpsLogLine (sb);
+					statWinStart = SDL_GetPerformanceCounter ();
+					statPrevFrameTick = statWinStart;
+					statFrames = 0;
+					statFrameMsSum = 0.0; statFrameMsMin = 99999.0; statFrameMsMax = 0.0;
+					statWaitMsSum = 0.0; statUpdMsSum = 0.0; statUpdMsMax = 0.0;
+					statRenMsSum = 0.0; statRenMsMax = 0.0;
+				}
 				return active;
 			}
 
@@ -1899,6 +2533,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 				qpcNext = (double)now + periodTicks;
 			}
 
+			Uint64 waitStart = now;
 			if ((double)now < qpcNext) {
 				double remainMs = (qpcNext - (double)now) / ticksPerMs;
 				if (g_winrtWaitTimer != nullptr && remainMs > 2.0) {
@@ -1935,6 +2570,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 			}
 
 			now = SDL_GetPerformanceCounter ();
+			double waitMs = (double)(now - waitStart) / ticksPerMs;
 			double elapsedMs = ((double)(now - qpcLast) / ticksPerMs) + qpcDeltaCarry;
 			if (elapsedMs < 0.0) elapsedMs = 0.0;
 			if (elapsedMs > 250.0) elapsedMs = 250.0;
@@ -1952,19 +2588,68 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 
 			applicationEvent.type = UPDATE;
 			applicationEvent.deltaTime = deltaInt;
+			Uint64 u0 = SDL_GetPerformanceCounter ();
 			ApplicationEvent::Dispatch (&applicationEvent);
+			Uint64 r0 = SDL_GetPerformanceCounter ();
 			RenderEvent::Dispatch (&renderEvent);
+			Uint64 r1 = SDL_GetPerformanceCounter ();
+
+			double updMs = (double)(r0 - u0) / ticksPerMs;
+			double renMs = (double)(r1 - r0) / ticksPerMs;
+			double fmMs = (double)(r1 - statPrevFrameTick) / ticksPerMs;
+			statPrevFrameTick = r1;
+			statFrames++;
+			statFrameMsSum += fmMs;
+			if (fmMs < statFrameMsMin) statFrameMsMin = fmMs;
+			if (fmMs > statFrameMsMax) statFrameMsMax = fmMs;
+			statWaitMsSum += waitMs;
+			statUpdMsSum += updMs;
+			if (updMs > statUpdMsMax) statUpdMsMax = updMs;
+			statRenMsSum += renMs;
+			if (renMs > statRenMsMax) statRenMsMax = renMs;
+
+			double winMs = (double)(r1 - statWinStart) / ticksPerMs;
+			if (winMs >= 2000.0 && statFrames > 0) {
+				double avg = statFrameMsSum / (double)statFrames;
+				char sb[384];
+				snprintf (
+					sb, sizeof (sb),
+					"stat f=%u avg=%.2f min=%.2f max=%.2f estFps=%.1f | wait=%.2f upd=%.2f(max %.2f) ren=%.2f(max %.2f) | per=%.2f tgtHz=%d actHz=%d confHz=%d guide=0 bg=0 hiRes=%d swapOk=%d err=0x%X sdlSi=%d minSi=%d maxSi=%d dxgiHr=0x%lX",
+					statFrames, avg, statFrameMsMin, statFrameMsMax, (avg > 0.01 ? 1000.0 / avg : 0.0),
+					statWaitMsSum / (double)statFrames,
+					statUpdMsSum / (double)statFrames, statUpdMsMax,
+					statRenMsSum / (double)statFrames, statRenMsMax,
+					framePeriod, WINRT_TargetRefreshRateHz, WINRT_ActiveRefreshRateHz, WINRT_ConfirmedHdmiHz,
+					g_winrtWaitTimer ? 1 : 0, g_winrtSwapZeroOk, g_winrtLastEglErr,
+					SDL_GL_GetSwapInterval (), g_winrtMinSwapInt, g_winrtMaxSwapInt, (unsigned long)g_winrtDxgiLatHr
+				);
+				WINRT_FpsLogLine (sb);
+				statWinStart = SDL_GetPerformanceCounter ();
+				statPrevFrameTick = statWinStart;
+				statFrames = 0;
+				statFrameMsSum = 0.0; statFrameMsMin = 99999.0; statFrameMsMax = 0.0;
+				statWaitMsSum = 0.0; statUpdMsSum = 0.0; statUpdMsMax = 0.0;
+				statRenMsSum = 0.0; statRenMsMax = 0.0;
+			}
 			return active;
 		}
 		#endif
 '@
-        $sdlAppText = [regex]::Replace(
+        $newSdlAppText = [regex]::Replace(
             $sdlAppText,
             'bool\s+SDLApplication::Update\s*\(\)\s*\{\s*SDL_Event\s+event;\s*event\.type\s*=\s*-1;',
-            $winrtUpdateBlock.Trim()
+            $winrtUpdateBlock.Trim(),
+            1
         )
+        if ($newSdlAppText -eq $sdlAppText) {
+            throw "[Patch Failed] Could not patch SDLApplication::Update in $sdlAppCpp"
+        }
+        $sdlAppText = $newSdlAppText
+        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V7") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain") -or -not $sdlAppText.Contains("stat f=%u avg=%.2f")) {
+            throw "[Patch Failed] Incomplete V7 injection in $sdlAppCpp"
+        }
         [System.IO.File]::WriteAllText($sdlAppCpp, $sdlAppText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlAppCpp -> ANGLE latency=2 + verified high-res QPC 120 FPS + unstuck Guide state"
+        Write-Host "[Patched] $sdlAppCpp -> V7 verified eglSwapInterval(0) + ANGLE latency=2 + high-res QPC + 2s xbox_fps_debug.log"
     }
 }
 
