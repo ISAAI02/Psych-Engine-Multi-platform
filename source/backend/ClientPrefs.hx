@@ -24,6 +24,7 @@ import states.TitleState;
 	#if winrt
 	public var gripVibrationIntensity:Float = 1.0;
 	public var fps120:Bool = false;
+	public var debugLogs:Bool = false;
 	#end
 	public var bluetoothAutoOffset:Bool = true;
 	public var bluetoothAutoDetect:Bool = true;
@@ -277,6 +278,7 @@ class ClientPrefs {
 
 		#if winrt
 		applyFramerate();
+		applyDebugLogs();
 		#else
 		#if mobile
 		if (data.fpsRework)
@@ -371,6 +373,13 @@ class ClientPrefs {
 		#if winrt
 		if (FlxG.game != null)
 			FlxG.game.focusLostFramerate = targetFps;
+		#end
+	}
+
+	public static function applyDebugLogs():Void
+	{
+		#if winrt
+		backend.XboxPerfProbe.setEnabled(data.debugLogs);
 		#end
 	}
 

@@ -14,9 +14,11 @@ import states.PlayState;
  */
 @:cppFileCode('extern "C" void WINRT_FpsLogLine(const char* msg);
 extern "C" void WINRT_FpsLogFlush();
-extern "C" void WINRT_FpsLogFlushSync();')
+extern "C" void WINRT_FpsLogFlushSync();
+extern "C" void WINRT_SetDebugLogsEnabled(int enabled);')
 class XboxPerfProbe
 {
+	public static var enabled:Bool = false;
 	static var _initialized:Bool = false;
 	static var _winStart:Float = 0.0;
 	static var _tUpd0:Float = 0.0;
@@ -30,8 +32,34 @@ class XboxPerfProbe
 	@:functionCode('if (msg.c_str()) WINRT_FpsLogLine(msg.c_str());')
 	static function logNative(msg:String):Void {}
 
+	@:functionCode('WINRT_SetDebugLogsEnabled(on ? 1 : 0);')
+	static function setNativeEnabled(on:Bool):Void {}
+
 	@:functionCode('if (sync) WINRT_FpsLogFlushSync(); else WINRT_FpsLogFlush();')
-	public static function flushLogs(sync:Bool = false):Void {}
+	static function flushNative(sync:Bool):Void {}
+
+	public static function flushLogs(sync:Bool = false):Void
+	{
+		if (!enabled) return;
+		flushNative(sync);
+	}
+
+	public static function setEnabled(value:Bool):Void
+	{
+		enabled = value;
+		_winStart = Timer.stamp();
+		_tUpd0 = 0.0;
+		_tDrw0 = 0.0;
+		_updSum = 0.0;
+		_updMax = 0.0;
+		_drwSum = 0.0;
+		_drwMax = 0.0;
+		_frames = 0;
+		setNativeEnabled(value);
+		#if (VIDEOS_ALLOWED && hxvlc)
+		hxvlc.uwp.UWPVideoBackend.setDebugLogsEnabled(value);
+		#end
+	}
 
 	public static function init():Void
 	{
@@ -46,12 +74,13 @@ class XboxPerfProbe
 
 	static function onPreUpdate():Void
 	{
+		if (!enabled) return;
 		_tUpd0 = Timer.stamp();
 	}
 
 	static function onPostUpdate():Void
 	{
-		if (_tUpd0 <= 0.0) return;
+		if (!enabled || _tUpd0 <= 0.0) return;
 		final ms:Float = (Timer.stamp() - _tUpd0) * 1000.0;
 		_tUpd0 = 0.0;
 		if (ms >= 0.0 && ms < 60000.0)
@@ -63,11 +92,13 @@ class XboxPerfProbe
 
 	static function onPreDraw():Void
 	{
+		if (!enabled) return;
 		_tDrw0 = Timer.stamp();
 	}
 
 	static function onPostDraw():Void
 	{
+		if (!enabled) return;
 		final now:Float = Timer.stamp();
 		if (_tDrw0 > 0.0)
 		{

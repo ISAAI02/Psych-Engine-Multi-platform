@@ -77,8 +77,9 @@ static bool g_isXboxConsole = false;
 static double g_qpcFreqInvMs = 0.0;
 static uint8_t g_clipLut[1024]; // indexed by (val + 384), clamped [0..255]
 
-// Async VideoSprite diagnostic logger enabled (<USB>:/xbox/videosprite_perf.log)
-static constexpr bool kEnableVideoPerfLog = true;
+// Async VideoSprite diagnostic logger toggled from Graphics Settings (<USB>:/xbox/videosprite_perf.log)
+static std::atomic<bool> g_enableVideoPerfLog{false};
+static std::atomic<bool> g_logInitDone{false};
 static HANDLE g_logEvent = nullptr;
 static std::deque<std::string> g_logQueue;
 static std::atomic<bool> g_logWorkerStarted{false};
@@ -299,6 +300,7 @@ static BOOL CALLBACK InitLogCallback(PINIT_ONCE, PVOID, PVOID*)
 	InitializeCriticalSection(&g_logFlushLock);
 	g_logEvent = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
 	g_logStartTick = GetTickCount64();
+	g_logInitDone.store(true, std::memory_order_release);
 	return TRUE;
 }
 
@@ -323,6 +325,7 @@ static void EnsureLogWorker()
 
 static void FlushVideoLogs(bool sync)
 {
+	if (!g_enableVideoPerfLog.load(std::memory_order_relaxed)) return;
 	InitOnceExecuteOnce(&g_logOnce, InitLogCallback, nullptr, nullptr);
 	if (sync) {
 		FlushVideoLogQueue();
@@ -331,9 +334,24 @@ static void FlushVideoLogs(bool sync)
 	}
 }
 
+static void SetVideoPerfLogEnabled(bool enabled)
+{
+	if (enabled) {
+		g_enableVideoPerfLog.store(true, std::memory_order_release);
+		return;
+	}
+	g_enableVideoPerfLog.store(false, std::memory_order_release);
+	if (g_logInitDone.load(std::memory_order_acquire)) {
+		FlushVideoLogQueue();
+		EnterCriticalSection(&g_logLock);
+		std::deque<std::string>().swap(g_logQueue);
+		LeaveCriticalSection(&g_logLock);
+	}
+}
+
 static void VideoLogLine(int slotId, const char* msg, bool flushSoon = false)
 {
-	if (!kEnableVideoPerfLog || !msg) return;
+	if (!g_enableVideoPerfLog.load(std::memory_order_relaxed) || !msg) return;
 	EnsureLogWorker();
 	const ULONGLONG relMs = GetTickCount64() - g_logStartTick;
 	char prefix[48] = {};
@@ -1852,7 +1870,7 @@ static void RunSourceReaderWorker(
 		}
 	}
 	const ULONGLONG openStreamMs = GetTickCount64() - tOpenStream0;
-	if (kEnableVideoPerfLog) {
+	if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
 		char lbuf[192] = {};
 		snprintf(lbuf, sizeof(lbuf), "OPEN_STREAM src=%s stream=%d ok=%d openStreamMs=%llu size=%llu",
 			srcTag.c_str(), usedStreamingFile ? 1 : 0, byteStream ? 1 : 0,
@@ -1918,7 +1936,7 @@ static void RunSourceReaderWorker(
 		}
 	}
 
-	if (kEnableVideoPerfLog) {
+	if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
 		char lbuf[192] = {};
 		snprintf(lbuf, sizeof(lbuf), "SR_CREATE mode=%s src=%s hwMs=%llu swMs=%llu fallback=%d",
 			modeName.c_str(), srcTag.c_str(), (unsigned long long)hwMs, (unsigned long long)swMs,
@@ -2007,7 +2025,7 @@ static void RunSourceReaderWorker(
 			}
 		}
 	}
-	if (kEnableVideoPerfLog) {
+	if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
 		char lbuf[96] = {};
 		snprintf(lbuf, sizeof(lbuf), "AUDIO_INIT hasAudio=%d audMs=%llu",
 			hasAudio ? 1 : 0, (unsigned long long)(GetTickCount64() - tAud0));
@@ -2055,7 +2073,7 @@ static void RunSourceReaderWorker(
 	self->hasPendingSeek = false;
 	LeaveCriticalSection(&self->cs);
 
-	{
+	if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
 		char lbuf[256] = {};
 		snprintf(lbuf, sizeof(lbuf), "OPENED mode=%s src=%s frame=%ux%u crop=%ux%u out=%ux%u dur=%lldms openMs=%llu audio=%d",
 			modeName.c_str(), srcTag.c_str(), frameW, frameH, cropW, cropH, outW, outH,
@@ -2080,7 +2098,7 @@ static void RunSourceReaderWorker(
 		sv.hVal.QuadPart = initialSeekMs * 10000LL;
 		reader->SetCurrentPosition(kGuidNull, sv);
 		self->cachedPosMsAtomic.store(initialSeekMs, std::memory_order_relaxed);
-		if (kEnableVideoPerfLog) {
+		if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
 			char lbuf[128] = {};
 			snprintf(lbuf, sizeof(lbuf), "INITIAL_SEEK ms=%lld dur=%lldms seekMs=%llu",
 				(long long)initialSeekMs, (long long)durationMs,
@@ -2249,9 +2267,11 @@ static void RunSourceReaderWorker(
 					}
 					stallPaused = true;
 					self->stallPausedAtomic.store(true, std::memory_order_release);
-					char lbuf[128] = {};
-					snprintf(lbuf, sizeof(lbuf), "STALL_PAUSE stale=%llums pos=%lldms", (unsigned long long)staleMs, (long long)cur);
-					VideoLogLine(self->logId, lbuf);
+					if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
+						char lbuf[128] = {};
+						snprintf(lbuf, sizeof(lbuf), "STALL_PAUSE stale=%llums pos=%lldms", (unsigned long long)staleMs, (long long)cur);
+						VideoLogLine(self->logId, lbuf);
+					}
 				}
 				if (self->wakeEvent != nullptr) WaitForSingleObjectEx(self->wakeEvent, 16, FALSE);
 				else Sleep(16);
@@ -2265,9 +2285,11 @@ static void RunSourceReaderWorker(
 				}
 				stallPaused = false;
 				self->stallPausedAtomic.store(false, std::memory_order_release);
-				char lbuf[128] = {};
-				snprintf(lbuf, sizeof(lbuf), "STALL_RESUME stale=%llums pos=%lldms", (unsigned long long)staleMs, (long long)cur);
-				VideoLogLine(self->logId, lbuf);
+				if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
+					char lbuf[128] = {};
+					snprintf(lbuf, sizeof(lbuf), "STALL_RESUME stale=%llums pos=%lldms", (unsigned long long)staleMs, (long long)cur);
+					VideoLogLine(self->logId, lbuf);
+				}
 			}
 		}
 
@@ -2324,9 +2346,11 @@ static void RunSourceReaderWorker(
 					self->failedPendingAtomic.store(true, std::memory_order_release);
 				}
 				LeaveCriticalSection(&self->cs);
-				char lbuf[128] = {};
-				snprintf(lbuf, sizeof(lbuf), "FAILED read_video hr=0x%08lX", (unsigned long)hr);
-				VideoLogLine(self->logId, lbuf, true);
+				if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
+					char lbuf[128] = {};
+					snprintf(lbuf, sizeof(lbuf), "FAILED read_video hr=0x%08lX", (unsigned long)hr);
+					VideoLogLine(self->logId, lbuf, true);
+				}
 				break;
 			}
 			if (flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED) {
@@ -2386,7 +2410,7 @@ static void RunSourceReaderWorker(
 				if (DecodeAndConvertSample(self, pendingVideo.Get(), usingNv12, frameW, frameH, cropX, cropY, cropW, cropH, defaultStride, isBt709, outW, outH, stageNv12, stageNv12W, stageNv12H, swapRB)) {
 					self->PublishPumpBuf(outW, outH, swapRB);
 					self->cachedPosMsAtomic.store((int64_t)pendingVideoPtsMs, std::memory_order_relaxed);
-					if (!self->gotFirstFrame.exchange(true, std::memory_order_relaxed)) {
+					if (g_enableVideoPerfLog.load(std::memory_order_relaxed) && !self->gotFirstFrame.exchange(true, std::memory_order_relaxed)) {
 						const ULONGLONG nowFf = GetTickCount64();
 						uint64_t sR = 0, sH = 0, sM = 0, sD = 0, sS = 0, sB = 0;
 						if (streamStatsPtr != nullptr) {
@@ -2440,7 +2464,7 @@ static void RunSourceReaderWorker(
 					if (g > hbMaxGap) hbMaxGap = g;
 				}
 				lastShowQpc = tConv1;
-				if (!self->gotFirstFrame.exchange(true, std::memory_order_relaxed)) {
+				if (g_enableVideoPerfLog.load(std::memory_order_relaxed) && !self->gotFirstFrame.exchange(true, std::memory_order_relaxed)) {
 					const ULONGLONG nowFf = GetTickCount64();
 					uint64_t sR = 0, sH = 0, sM = 0, sD = 0, sS = 0, sB = 0;
 					if (streamStatsPtr != nullptr) {
@@ -2468,18 +2492,22 @@ static void RunSourceReaderWorker(
 			ULONGLONG nowHb = GetTickCount64();
 			if (nowHb - hbStart >= 2000ULL) {
 				hbStart = nowHb;
-				uint32_t pulls = self->hbPullCount.exchange(0, std::memory_order_relaxed);
-				UINT32 audQ = 0;
-				if (audioVoice) {
-					XAUDIO2_VOICE_STATE vs = {};
-					audioVoice->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
-					audQ = vs.BuffersQueued;
+				if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
+					uint32_t pulls = self->hbPullCount.exchange(0, std::memory_order_relaxed);
+					UINT32 audQ = 0;
+					if (audioVoice) {
+						XAUDIO2_VOICE_STATE vs = {};
+						audioVoice->GetState(&vs, XAUDIO2_VOICE_NOSAMPLESPLAYED);
+						audQ = vs.BuffersQueued;
+					}
+					char lbuf[224] = {};
+					snprintf(lbuf, sizeof(lbuf), "HEARTBEAT mode=%s dec=%u shown=%u drop=%u pulls=%u audQ=%u maxGap=%.1fms pos=%lldms",
+						modeName.c_str(), hbDecoded, hbShown, hbDropped, pulls, (unsigned int)audQ, hbMaxGap,
+						(long long)self->cachedPosMsAtomic.load(std::memory_order_relaxed));
+					VideoLogLine(self->logId, lbuf);
+				} else {
+					self->hbPullCount.store(0, std::memory_order_relaxed);
 				}
-				char lbuf[224] = {};
-				snprintf(lbuf, sizeof(lbuf), "HEARTBEAT mode=%s dec=%u shown=%u drop=%u pulls=%u audQ=%u maxGap=%.1fms pos=%lldms",
-					modeName.c_str(), hbDecoded, hbShown, hbDropped, pulls, (unsigned int)audQ, hbMaxGap,
-					(long long)self->cachedPosMsAtomic.load(std::memory_order_relaxed));
-				VideoLogLine(self->logId, lbuf);
 				hbDecoded = 0; hbShown = 0; hbDropped = 0; hbMaxGap = 0.0;
 			}
 		}
@@ -2551,7 +2579,7 @@ static void WarmupH264DecoderOnce()
 		}
 	} catch (...) {}
 
-	if (kEnableVideoPerfLog) {
+	if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
 		char lbuf[128] = {};
 		snprintf(lbuf, sizeof(lbuf), "WARMUP_H264 ms=%llu sr=%d hwCount=%u activated=%d",
 			(unsigned long long)(GetTickCount64() - t0), srOk, (unsigned int)hwCount, activated);
@@ -2661,7 +2689,7 @@ static bool LoadPath(int id, const char* utf8Path, bool loop)
 	ResetSlotForLoadLocked(slot, loop, gen);
 	LeaveCriticalSection(&slot->cs);
 
-	{
+	if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
 		std::string lmsg = std::string("LOAD loop=") + (loop ? "1" : "0") + " path=" + utf8Path;
 		VideoLogLine(slot->logId, lmsg.c_str());
 	}
@@ -2688,7 +2716,7 @@ static bool LoadBytes(int id, const uint8_t* ptr, int len, bool loop)
 	ResetSlotForLoadLocked(slot, loop, gen);
 	LeaveCriticalSection(&slot->cs);
 
-	{
+	if (g_enableVideoPerfLog.load(std::memory_order_relaxed)) {
 		char lbuf[96] = {};
 		snprintf(lbuf, sizeof(lbuf), "LOAD_BYTES loop=%d len=%d", loop ? 1 : 0, len);
 		VideoLogLine(slot->logId, lbuf);
@@ -2920,7 +2948,7 @@ class UWPVideoBackend
 		if (slot->stallPausedAtomic.load(std::memory_order_acquire) && slot->wakeEvent != nullptr) SetEvent(slot->wakeEvent);
 		slot->wantSwapRB.store(swapRB, std::memory_order_relaxed);
 		if (!slot->hasNewFrameAtomic.load(std::memory_order_acquire)) {
-			if (hxvlc_uwp_native::kEnableVideoPerfLog && slot->isPlayingAtomic.load(std::memory_order_relaxed)) {
+			if (hxvlc_uwp_native::g_enableVideoPerfLog.load(std::memory_order_relaxed) && slot->isPlayingAtomic.load(std::memory_order_relaxed)) {
 				ULONGLONG nowP = GetTickCount64();
 				ULONGLONG prevP = slot->lastPullTick.load(std::memory_order_relaxed);
 				ULONGLONG prevLog = slot->lastPullGapLogTick.load(std::memory_order_relaxed);
@@ -3088,5 +3116,10 @@ class UWPVideoBackend
 		hxvlc_uwp_native::FlushVideoLogs(sync);
 	')
 	public static function flushLogs(sync:Bool = false):Void {}
+
+	@:functionCode('
+		hxvlc_uwp_native::SetVideoPerfLogEnabled(enabled);
+	')
+	public static function setDebugLogsEnabled(enabled:Bool):Void {}
 }
 #end

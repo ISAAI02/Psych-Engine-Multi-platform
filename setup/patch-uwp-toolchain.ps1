@@ -1382,10 +1382,10 @@ if (Test-Path $oalBindingsCpp) {
 $sdlWinrtAppCpp = Join-Path $limeRoot "project\lib\sdl\src\core\winrt\SDL_winrtapp_direct3d.cpp"
 if (Test-Path $sdlWinrtAppCpp) {
     $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
-    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V10")) {
+    if ($appText.Contains("PSYCH_UWP_HDMI_120HZ") -and -not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V11")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/lib/sdl/src/core/winrt/SDL_winrtapp_direct3d.cpp"
-            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V10 patch"
+            Write-Host "[Reset] Restored clean SDL_winrtapp_direct3d.cpp from git before applying V11 patch"
             $appText = [System.IO.File]::ReadAllText($sdlWinrtAppCpp)
         }
     }
@@ -1422,7 +1422,7 @@ if (Test-Path $sdlWinrtAppCpp) {
         $appModified = $true
     }
 
-    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V10")) {
+    if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V11")) {
         $appText = $appText.Replace(
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }",
             "            if (SDL_GetKeyboardFocus() != window) {`r`n                SDL_SetKeyboardFocus(window);`r`n            }`r`n            SDL_SendWindowEvent(window, SDL_WINDOWEVENT_FOCUS_GAINED, 0, 0);`r`n#if NTDDI_VERSION >= NTDDI_WIN10`r`n            WINRT_OnWindowActiveState(1, (int)args->WindowActivationState);`r`n#endif"
@@ -1453,7 +1453,7 @@ m_windowVisible = args->Visible;
         $appText = $appText.Replace($visHookOld, $visHookNew.Trim())
 
         $hdmi120V6Run = @'
-/* PSYCH_UWP_HDMI_120HZ_V10 */
+/* PSYCH_UWP_HDMI_120HZ_V11 */
 #if NTDDI_VERSION >= NTDDI_WIN10
 #include <dxgi1_2.h>
 #include <dxgi1_5.h>
@@ -1480,6 +1480,8 @@ static CRITICAL_SECTION g_fpsLogLock;
 static CRITICAL_SECTION g_fpsLogFlushLock;
 static HANDLE g_fpsLogEvent = nullptr;
 static std::deque<std::string> g_fpsLogQueue;
+static std::atomic<bool> g_winrtDebugLogsEnabled{false};
+static std::atomic<bool> g_fpsLogInitDone{false};
 static std::atomic<bool> g_fpsLogThreadStarted{false};
 static std::wstring g_fpsLogPathCache;
 static ULONGLONG g_fpsLogPathCheckTick = 0;
@@ -1571,6 +1573,7 @@ static BOOL CALLBACK WINRT_InitFpsLogCb(PINIT_ONCE, PVOID, PVOID*)
     InitializeCriticalSection(&g_fpsLogFlushLock);
     g_fpsLogEvent = CreateEventExW(nullptr, nullptr, 0, EVENT_ALL_ACCESS);
     g_fpsLogStartTick = GetTickCount64();
+    g_fpsLogInitDone.store(true, std::memory_order_release);
     return TRUE;
 }
 
@@ -1593,9 +1596,29 @@ static void WINRT_EnsureFpsLogWorker()
     }
 }
 
+extern "C" void WINRT_SetDebugLogsEnabled(int enabled)
+{
+    if (enabled != 0) {
+        g_winrtDebugLogsEnabled.store(true, std::memory_order_release);
+        return;
+    }
+    g_winrtDebugLogsEnabled.store(false, std::memory_order_release);
+    if (g_fpsLogInitDone.load(std::memory_order_acquire)) {
+        WINRT_FlushFpsLogQueue();
+        EnterCriticalSection(&g_fpsLogLock);
+        std::deque<std::string>().swap(g_fpsLogQueue);
+        LeaveCriticalSection(&g_fpsLogLock);
+    }
+}
+
+extern "C" int WINRT_GetDebugLogsEnabled()
+{
+    return g_winrtDebugLogsEnabled.load(std::memory_order_relaxed) ? 1 : 0;
+}
+
 extern "C" void WINRT_FpsLogLine(const char* msg)
 {
-    if (!msg || !*msg) return;
+    if (!g_winrtDebugLogsEnabled.load(std::memory_order_relaxed) || !msg || !*msg) return;
     WINRT_EnsureFpsLogWorker();
     const ULONGLONG relMs = GetTickCount64() - g_fpsLogStartTick;
     char prefix[40] = {};
@@ -1618,6 +1641,7 @@ extern "C" void WINRT_FpsLogLine(const char* msg)
 
 extern "C" void WINRT_FpsLogFlush()
 {
+    if (!g_winrtDebugLogsEnabled.load(std::memory_order_relaxed)) return;
     InitOnceExecuteOnce(&g_fpsLogOnce, WINRT_InitFpsLogCb, nullptr, nullptr);
     if (g_fpsLogEvent != nullptr) {
         SetEvent(g_fpsLogEvent);
@@ -1626,13 +1650,14 @@ extern "C" void WINRT_FpsLogFlush()
 
 extern "C" void WINRT_FpsLogFlushSync()
 {
+    if (!g_winrtDebugLogsEnabled.load(std::memory_order_relaxed)) return;
     InitOnceExecuteOnce(&g_fpsLogOnce, WINRT_InitFpsLogCb, nullptr, nullptr);
     WINRT_FlushFpsLogQueue();
 }
 
 static void WINRT_FpsLogf(const char* fmt, ...)
 {
-    if (!fmt) return;
+    if (!g_winrtDebugLogsEnabled.load(std::memory_order_relaxed) || !fmt) return;
     char buf[512] = {};
     va_list args;
     va_start(args, fmt);
@@ -2247,6 +2272,8 @@ static void WINRT_InstallDxgiHooks()
     fac2->Release();
 }
 #else
+extern "C" void WINRT_SetDebugLogsEnabled(int) {}
+extern "C" int WINRT_GetDebugLogsEnabled() { return 0; }
 extern "C" void WINRT_FpsLogLine(const char*) {}
 extern "C" void WINRT_FpsLogFlush() {}
 extern "C" void WINRT_FpsLogFlushSync() {}
@@ -2271,7 +2298,7 @@ void SDL_WinRTApp::Run()
 '@
         $newAppText = [regex]::Replace($appText, 'void\s+SDL_WinRTApp::Run\(\)\s*\{\s*SDL_SetMainReady\(\);', $hdmi120V6Run.Trim(), 1)
         if ($newAppText -eq $appText) {
-            throw "[Patch Failed] Could not inject PSYCH_UWP_HDMI_120HZ_V10 into SDL_WinRTApp::Run()"
+            throw "[Patch Failed] Could not inject PSYCH_UWP_HDMI_120HZ_V11 into SDL_WinRTApp::Run()"
         }
         $appText = $newAppText
 
@@ -2291,11 +2318,11 @@ SDL_SendAppEvent(SDL_APP_DIDENTERFOREGROUND);
     }
 
     if ($appModified) {
-        if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V10") -or -not $appText.Contains("WINRT_OnVisibilityState") -or -not $appText.Contains("WINRT_OnWindowActiveState") -or -not $appText.Contains("WINRT_InstallDxgiHooks")) {
-            throw "[Patch Failed] Incomplete V10 injection in $sdlWinrtAppCpp"
+        if (-not $appText.Contains("PSYCH_UWP_HDMI_120HZ_V11") -or -not $appText.Contains("WINRT_OnVisibilityState") -or -not $appText.Contains("WINRT_OnWindowActiveState") -or -not $appText.Contains("WINRT_InstallDxgiHooks")) {
+            throw "[Patch Failed] Incomplete V11 injection in $sdlWinrtAppCpp"
         }
         [System.IO.File]::WriteAllText($sdlWinrtAppCpp, $appText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + V10 DXGI FLIP_DISCARD(5) hook + RAM-buffered xbox_fps_debug.log"
+        Write-Host "[Patched] $sdlWinrtAppCpp -> B button Handled=true + V11 DXGI FLIP_DISCARD(5) hook + toggleable xbox_fps_debug.log"
     }
 }
 
@@ -2334,14 +2361,14 @@ WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V13")) {
+    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V14")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLApplication.cpp"
-            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V13 patch"
+            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V14 patch"
             $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
         }
     }
-    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V13")) {
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V14")) {
         $winrtHeaderInject = @'
 #include <system/System.h>
 #ifdef HX_WINRT
@@ -2357,6 +2384,7 @@ extern "C" int WINRT_GetConfirmedHdmiHz();
 extern "C" int WINRT_GetHdmiAttemptsExhausted();
 extern "C" void WINRT_FpsLogLine(const char* msg);
 extern "C" void WINRT_FpsLogFlush();
+extern "C" int WINRT_GetDebugLogsEnabled();
 extern "C" void WINRT_TakeFlipStats(unsigned long long* outSum, unsigned long long* outMax, unsigned int* outCount);
 extern "C" unsigned long long WINRT_TakeLastFlipTicks();
 extern "C" void WINRT_GetDxgiFlipInfo(int* outDiscard, unsigned int* outBufs);
@@ -2504,7 +2532,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 	}
 }
 #endif
-/* PSYCH_UWP_QPC_120_V13 */
+/* PSYCH_UWP_QPC_120_V14 */
 '@
         if (-not $sdlAppText.Contains("#include <system/System.h>")) {
             throw "[Patch Failed] Could not find #include <system/System.h> in $sdlAppCpp"
@@ -2580,7 +2608,8 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 			const double ticksPerMs = (double)qpcFreq / 1000.0;
 			WINRT_InitHighResTimerOnce (ticksPerMs);
 
-			if (lastDesiredLog != g_winrtDesiredHz) {
+			const bool dbgLogs = (WINRT_GetDebugLogsEnabled () != 0);
+			if (dbgLogs && lastDesiredLog != g_winrtDesiredHz) {
 				lastDesiredLog = g_winrtDesiredHz;
 				int disc = 0; unsigned int bufs = 0;
 				WINRT_GetDxgiFlipInfo (&disc, &bufs);
@@ -2732,86 +2761,96 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 			const double gapMs = (double)(tFrameEnd - qpcPrevFrameEnd) / ticksPerMs;
 			qpcPrevFrameEnd = tFrameEnd;
 
-			statFrames++;
-			gapSum += gapMs;
-			if (gapMs < gapMin) gapMin = gapMs;
-			if (gapMs > gapMax) gapMax = gapMs;
-			waitSum += waitMs;
-			if (waitMs > waitMax) waitMax = waitMs;
-			if (pollMs > pollMax) pollMax = pollMs;
-			updSum += updMs;
-			if (updMs > updMax) updMax = updMs;
-			renSum += renMs;
-			if (renMs > renMax) renMax = renMs;
-			if (deltaInt < diMin) diMin = deltaInt;
-			if (deltaInt > diMax) diMax = deltaInt;
+			if (dbgLogs) {
+				statFrames++;
+				gapSum += gapMs;
+				if (gapMs < gapMin) gapMin = gapMs;
+				if (gapMs > gapMax) gapMax = gapMs;
+				waitSum += waitMs;
+				if (waitMs > waitMax) waitMax = waitMs;
+				if (pollMs > pollMax) pollMax = pollMs;
+				updSum += updMs;
+				if (updMs > updMax) updMax = updMs;
+				renSum += renMs;
+				if (renMs > renMax) renMax = renMs;
+				if (deltaInt < diMin) diMin = deltaInt;
+				if (deltaInt > diMax) diMax = deltaInt;
 
-			if (gapMs <= 9.0) h9++;
-			else if (gapMs <= 11.0) h11++;
-			else if (gapMs <= 16.0) h16++;
-			else if (gapMs <= 25.0) h25++;
-			else h25p++;
+				if (gapMs <= 9.0) h9++;
+				else if (gapMs <= 11.0) h11++;
+				else if (gapMs <= 16.0) h16++;
+				else if (gapMs <= 25.0) h25++;
+				else h25p++;
 
-			const double spikeThresh = (g_winrtDesiredHz >= 115 || framePeriod < 10.0) ? 10.5 : 20.0;
-			if (gapMs > spikeThresh) {
-				int slot = -1;
-				if (spikeCount < 6) {
-					slot = spikeCount++;
-				} else {
-					int worstMinIdx = 0;
-					for (int si = 1; si < 6; ++si) {
-						if (spikes[si].gapMs < spikes[worstMinIdx].gapMs) worstMinIdx = si;
+				const double spikeThresh = (g_winrtDesiredHz >= 115 || framePeriod < 10.0) ? 10.5 : 20.0;
+				if (gapMs > spikeThresh) {
+					int slot = -1;
+					if (spikeCount < 6) {
+						slot = spikeCount++;
+					} else {
+						int worstMinIdx = 0;
+						for (int si = 1; si < 6; ++si) {
+							if (spikes[si].gapMs < spikes[worstMinIdx].gapMs) worstMinIdx = si;
+						}
+						if (gapMs > spikes[worstMinIdx].gapMs) slot = worstMinIdx;
 					}
-					if (gapMs > spikes[worstMinIdx].gapMs) slot = worstMinIdx;
+					if (slot >= 0) {
+						spikes[slot].gapMs = gapMs;
+						spikes[slot].waitMs = waitMs;
+						spikes[slot].reqWaitMs = reqWaitMs;
+						spikes[slot].pollMs = pollMs;
+						spikes[slot].updMs = updMs;
+						spikes[slot].renMs = renMs;
+						spikes[slot].flipMs = flipMs;
+						spikes[slot].deltaInt = deltaInt;
+						spikes[slot].usedTimer = usedTimer;
+					}
 				}
-				if (slot >= 0) {
-					spikes[slot].gapMs = gapMs;
-					spikes[slot].waitMs = waitMs;
-					spikes[slot].reqWaitMs = reqWaitMs;
-					spikes[slot].pollMs = pollMs;
-					spikes[slot].updMs = updMs;
-					spikes[slot].renMs = renMs;
-					spikes[slot].flipMs = flipMs;
-					spikes[slot].deltaInt = deltaInt;
-					spikes[slot].usedTimer = usedTimer;
+
+				const double winMs = (double)(tFrameEnd - statStart) / ticksPerMs;
+				if (winMs >= 2000.0 && statFrames > 0) {
+					unsigned long long flipSumTicks = 0, flipMaxTicks = 0;
+					unsigned int flipCnt = 0;
+					WINRT_TakeFlipStats (&flipSumTicks, &flipMaxTicks, &flipCnt);
+					const double flipAvg = (flipCnt > 0) ? ((double)flipSumTicks / (double)flipCnt / ticksPerMs) : 0.0;
+					const double flipMaxMs = (double)flipMaxTicks / ticksPerMs;
+					const double fps = (double)statFrames * 1000.0 / winMs;
+					int disc = 0; unsigned int bufs = 0;
+					WINRT_GetDxgiFlipInfo (&disc, &bufs);
+
+					char sbuf[320] = {};
+					snprintf (sbuf, sizeof (sbuf),
+						"STAT hz=%d hdmi=%d disc=%d bufs=%u f=%u fps=%.1f avg=%.2f min=%.2f max=%.2f h9=%u h11=%u h16=%u h25=%u h25p=%u wait=%.2f/%.2f pollMax=%.2f upd=%.2f/%.2f ren=%.2f/%.2f flip=%.2f/%.2f di=%d..%d",
+						g_winrtDesiredHz, WINRT_GetConfirmedHdmiHz (), disc, bufs,
+						statFrames, fps, gapSum / (double)statFrames, gapMin, gapMax,
+						h9, h11, h16, h25, h25p,
+						waitSum / (double)statFrames, waitMax, pollMax,
+						updSum / (double)statFrames, updMax,
+						renSum / (double)statFrames, renMax,
+						flipAvg, flipMaxMs, diMin, diMax);
+					WINRT_FpsLogLine (sbuf);
+
+					for (int si = 0; si < spikeCount; ++si) {
+						const WINRT_SpikeRec& sp = spikes[si];
+						const double outMs = sp.gapMs - (sp.waitMs + sp.pollMs + sp.updMs + sp.renMs);
+						char pbuf[224] = {};
+						snprintf (pbuf, sizeof (pbuf),
+							"  SPIKE#%d gap=%.2f wait=%.2f(req=%.2f,t=%d) poll=%.2f upd=%.2f ren=%.2f flip=%.2f out=%.2f di=%d",
+							si, sp.gapMs, sp.waitMs, sp.reqWaitMs, sp.usedTimer,
+							sp.pollMs, sp.updMs, sp.renMs, sp.flipMs, outMs, sp.deltaInt);
+						WINRT_FpsLogLine (pbuf);
+					}
+
+					statStart = tFrameEnd;
+					statFrames = 0;
+					h9 = h11 = h16 = h25 = h25p = 0;
+					gapSum = 0.0; gapMin = 9999.0; gapMax = 0.0;
+					waitSum = 0.0; waitMax = 0.0; pollMax = 0.0;
+					updSum = 0.0; updMax = 0.0; renSum = 0.0; renMax = 0.0;
+					diMin = 999; diMax = 0;
+					spikeCount = 0;
 				}
-			}
-
-			const double winMs = (double)(tFrameEnd - statStart) / ticksPerMs;
-			if (winMs >= 2000.0 && statFrames > 0) {
-				unsigned long long flipSumTicks = 0, flipMaxTicks = 0;
-				unsigned int flipCnt = 0;
-				WINRT_TakeFlipStats (&flipSumTicks, &flipMaxTicks, &flipCnt);
-				const double flipAvg = (flipCnt > 0) ? ((double)flipSumTicks / (double)flipCnt / ticksPerMs) : 0.0;
-				const double flipMaxMs = (double)flipMaxTicks / ticksPerMs;
-				const double fps = (double)statFrames * 1000.0 / winMs;
-				int disc = 0; unsigned int bufs = 0;
-				WINRT_GetDxgiFlipInfo (&disc, &bufs);
-
-				char sbuf[320] = {};
-				snprintf (sbuf, sizeof (sbuf),
-					"STAT hz=%d hdmi=%d disc=%d bufs=%u f=%u fps=%.1f avg=%.2f min=%.2f max=%.2f h9=%u h11=%u h16=%u h25=%u h25p=%u wait=%.2f/%.2f pollMax=%.2f upd=%.2f/%.2f ren=%.2f/%.2f flip=%.2f/%.2f di=%d..%d",
-					g_winrtDesiredHz, WINRT_GetConfirmedHdmiHz (), disc, bufs,
-					statFrames, fps, gapSum / (double)statFrames, gapMin, gapMax,
-					h9, h11, h16, h25, h25p,
-					waitSum / (double)statFrames, waitMax, pollMax,
-					updSum / (double)statFrames, updMax,
-					renSum / (double)statFrames, renMax,
-					flipAvg, flipMaxMs, diMin, diMax);
-				WINRT_FpsLogLine (sbuf);
-
-				for (int si = 0; si < spikeCount; ++si) {
-					const WINRT_SpikeRec& sp = spikes[si];
-					const double outMs = sp.gapMs - (sp.waitMs + sp.pollMs + sp.updMs + sp.renMs);
-					char pbuf[224] = {};
-					snprintf (pbuf, sizeof (pbuf),
-						"  SPIKE#%d gap=%.2f wait=%.2f(req=%.2f,t=%d) poll=%.2f upd=%.2f ren=%.2f flip=%.2f out=%.2f di=%d",
-						si, sp.gapMs, sp.waitMs, sp.reqWaitMs, sp.usedTimer,
-						sp.pollMs, sp.updMs, sp.renMs, sp.flipMs, outMs, sp.deltaInt);
-					WINRT_FpsLogLine (pbuf);
-				}
-				/* Buffered in RAM; flushed on pause, song end, exit, or app close */
-
+			} else if (statFrames != 0 || spikeCount != 0 || lastDesiredLog != 0) {
 				statStart = tFrameEnd;
 				statFrames = 0;
 				h9 = h11 = h16 = h25 = h25p = 0;
@@ -2820,6 +2859,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 				updSum = 0.0; updMax = 0.0; renSum = 0.0; renMax = 0.0;
 				diMin = 999; diMax = 0;
 				spikeCount = 0;
+				lastDesiredLog = 0;
 			}
 			return active;
 		}
@@ -2835,11 +2875,11 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
             throw "[Patch Failed] Could not patch SDLApplication::Update in $sdlAppCpp"
         }
         $sdlAppText = $newSdlAppText
-        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V13") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain")) {
-            throw "[Patch Failed] Incomplete V13 injection in $sdlAppCpp"
+        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V14") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain")) {
+            throw "[Patch Failed] Incomplete V14 injection in $sdlAppCpp"
         }
         [System.IO.File]::WriteAllText($sdlAppCpp, $sdlAppText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlAppCpp -> V13 verified eglSwapInterval(0) + ANGLE latency=3 + anti-burst QPC + RAM-buffered xbox_fps_debug.log"
+        Write-Host "[Patched] $sdlAppCpp -> V14 verified eglSwapInterval(0) + ANGLE latency=3 + anti-burst QPC + toggleable xbox_fps_debug.log"
     }
 }
 
