@@ -311,8 +311,9 @@ class HapticUtil
 
 	/**
 	 * On Xbox UWP, trigger motors (LT/RT) may only vibrate during gameplay note hits/misses
-	 * when all 4 Controls -> Notes gamepad lanes are bound strictly to LT, RT, LB, and RB
-	 * (all 4 used together, no D-Pad/face buttons/sticks). Grip (back/bottom) motors are never restricted.
+	 * when all 4 Controls -> Notes gamepad lanes include LT, RT, LB, and RB (all 4 used together,
+	 * even if Psych's secondary bind slot still holds a default button — individual hits are also
+	 * checked against the pressed trigger/bumper). Grip (back/bottom) motors are never restricted.
 	 */
 	public static function areAllNoteControlsOnTriggersAndBumpers():Bool
 	{
@@ -331,7 +332,7 @@ class HapticUtil
 			if (binds == null || binds.length == 0)
 				return false;
 
-			var validCount:Int = 0;
+			var laneHasAllowed:Bool = false;
 			for (btn in binds)
 			{
 				if (btn == FlxGamepadInputID.NONE)
@@ -341,22 +342,23 @@ class HapticUtil
 				{
 					case FlxGamepadInputID.LEFT_TRIGGER, FlxGamepadInputID.LEFT_TRIGGER_BUTTON:
 						hasLT = true;
-						validCount++;
+						laneHasAllowed = true;
 					case FlxGamepadInputID.RIGHT_TRIGGER, FlxGamepadInputID.RIGHT_TRIGGER_BUTTON:
 						hasRT = true;
-						validCount++;
+						laneHasAllowed = true;
 					case FlxGamepadInputID.LEFT_SHOULDER:
 						hasLB = true;
-						validCount++;
+						laneHasAllowed = true;
 					case FlxGamepadInputID.RIGHT_SHOULDER:
 						hasRB = true;
-						validCount++;
+						laneHasAllowed = true;
 					default:
-						return false;
+						// Ignore leftover secondary slots (e.g. default X/A/Y/B); pressed input is checked per hit.
+						continue;
 				}
 			}
 
-			if (validCount == 0)
+			if (!laneHasAllowed)
 				return false;
 		}
 
@@ -365,6 +367,71 @@ class HapticUtil
 		return true;
 		#end
 	}
+
+	#if winrt
+	static inline function isTriggerOrBumperID(btn:FlxGamepadInputID):Bool
+	{
+		return switch (btn)
+		{
+			case FlxGamepadInputID.LEFT_TRIGGER, FlxGamepadInputID.LEFT_TRIGGER_BUTTON,
+				FlxGamepadInputID.RIGHT_TRIGGER, FlxGamepadInputID.RIGHT_TRIGGER_BUTTON,
+				FlxGamepadInputID.LEFT_SHOULDER, FlxGamepadInputID.RIGHT_SHOULDER:
+				true;
+			default:
+				false;
+		}
+	}
+
+	static function isTriggerOrBumperButtonActive(btn:FlxGamepadInputID):Bool
+	{
+		if (FlxG.gamepads.anyJustPressed(btn) || FlxG.gamepads.anyPressed(btn))
+			return true;
+
+		if (btn == FlxGamepadInputID.LEFT_TRIGGER || btn == FlxGamepadInputID.LEFT_TRIGGER_BUTTON)
+		{
+			for (gp in FlxG.gamepads.getActiveGamepads())
+				if (gp != null && gp.analog.value.LEFT_TRIGGER > 0.15)
+					return true;
+		}
+		else if (btn == FlxGamepadInputID.RIGHT_TRIGGER || btn == FlxGamepadInputID.RIGHT_TRIGGER_BUTTON)
+		{
+			for (gp in FlxG.gamepads.getActiveGamepads())
+				if (gp != null && gp.analog.value.RIGHT_TRIGGER > 0.15)
+					return true;
+		}
+		return false;
+	}
+
+	static function isLaneTriggerOrBumperPressed(noteData:Int):Bool
+	{
+		if (ClientPrefs.gamepadBinds == null)
+			return false;
+
+		if (noteData >= 0 && noteData < TRIGGER_NOTE_KEYS.length)
+		{
+			final binds:Array<FlxGamepadInputID> = ClientPrefs.gamepadBinds.get(TRIGGER_NOTE_KEYS[noteData]);
+			if (binds == null)
+				return false;
+
+			for (btn in binds)
+			{
+				if (isTriggerOrBumperID(btn) && isTriggerOrBumperButtonActive(btn))
+					return true;
+			}
+			return false;
+		}
+
+		return isAnyTriggerOrBumperHeld();
+	}
+
+	static function isAnyTriggerOrBumperHeld():Bool
+	{
+		return isTriggerOrBumperButtonActive(FlxGamepadInputID.LEFT_TRIGGER)
+			|| isTriggerOrBumperButtonActive(FlxGamepadInputID.RIGHT_TRIGGER)
+			|| isTriggerOrBumperButtonActive(FlxGamepadInputID.LEFT_SHOULDER)
+			|| isTriggerOrBumperButtonActive(FlxGamepadInputID.RIGHT_SHOULDER);
+	}
+	#end
 
 	public static var hapticsAvailable(get, never):Bool;
 
@@ -504,8 +571,12 @@ class HapticUtil
 	/**
 	 * Queues a note hit for this frame so simultaneous chord hits stack amplitude like V-Slice Mobile.
 	 */
-	public static inline function registerNoteHit():Void
+	public static function registerNoteHit(noteData:Int = -1):Void
 	{
+		#if winrt
+		if (!areAllNoteControlsOnTriggersAndBumpers() || !isLaneTriggerOrBumperPressed(noteData))
+			return;
+		#end
 		_queuedNoteHits++;
 	}
 
@@ -521,6 +592,9 @@ class HapticUtil
 			_holdTimer = 0.0;
 			return;
 		}
+		final allowSustain:Bool = holdingSustain && isAnyTriggerOrBumperHeld();
+		#else
+		final allowSustain:Bool = holdingSustain;
 		#end
 		if (_queuedNoteHits > 0)
 		{
@@ -529,7 +603,7 @@ class HapticUtil
 			_holdTimer = 0.045;
 			vibrate(0.0, DEFAULT_NOTE_HIT_DURATION, stackedAmplitude, DEFAULT_NOTE_HIT_SHARPNESS, true);
 		}
-		else if (holdingSustain)
+		else if (allowSustain)
 		{
 			_holdTimer -= elapsed;
 			if (_holdTimer <= 0.0)

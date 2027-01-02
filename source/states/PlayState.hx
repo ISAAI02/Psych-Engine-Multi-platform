@@ -2809,6 +2809,19 @@ class PlayState extends MusicBeatState
 
 		if (!ClientPrefs.data.comboStacking && comboGroup.members.length > 0)
 		{
+			#if winrt
+			var i:Int = comboGroup.members.length - 1;
+			while (i >= 0)
+			{
+				var spr = comboGroup.members[i];
+				i--;
+				if (spr == null) continue;
+
+				FlxTween.cancelTweensOf(spr);
+				comboGroup.remove(spr, true);
+				spr.destroy();
+			}
+			#else
 			for (spr in comboGroup)
 			{
 				if(spr == null) continue;
@@ -2816,6 +2829,7 @@ class PlayState extends MusicBeatState
 				comboGroup.remove(spr);
 				spr.destroy();
 			}
+			#end
 		}
 
 		var placement:Float = FlxG.width * 0.35;
@@ -2927,6 +2941,10 @@ class PlayState extends MusicBeatState
 				FlxTween.tween(numScore, {alpha: 0}, 0.2 / playbackRate, {
 					onComplete: function(tween:FlxTween)
 					{
+						#if winrt
+						if (!isExiting && comboGroup != null && comboGroup.members != null)
+							comboGroup.remove(numScore, true);
+						#end
 						numScore.destroy();
 					},
 					startDelay: Conductor.crochet * 0.002 / playbackRate
@@ -2944,6 +2962,13 @@ class PlayState extends MusicBeatState
 			FlxTween.tween(comboSpr, {alpha: 0}, 0.2 / playbackRate, {
 				onComplete: function(tween:FlxTween)
 				{
+					#if winrt
+					if (!isExiting && comboGroup != null && comboGroup.members != null)
+					{
+						comboGroup.remove(comboSpr, true);
+						comboGroup.remove(rating, true);
+					}
+					#end
 					comboSpr.destroy();
 					rating.destroy();
 				},
@@ -3385,7 +3410,7 @@ class PlayState extends MusicBeatState
 			{
 				#if (FEATURE_HAPTICS || winrt)
 				if (!cpuControlled)
-					HapticUtil.registerNoteHit();
+					HapticUtil.registerNoteHit(note.noteData);
 				#end
 				combo++;
 				if(combo > 9999) combo = 9999;

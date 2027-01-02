@@ -209,6 +209,7 @@ class Main extends Sprite
 		FlxG.mouse.visible = false;
 		HapticUtil.init();
 		backend.XboxEditorCursor.init();
+		backend.XboxPerfProbe.init();
 		FlxG.signals.preStateSwitch.add(function()
 		{
 			HapticUtil.stop(false);

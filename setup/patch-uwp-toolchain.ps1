@@ -2301,21 +2301,21 @@ WINRT_DXGIModeToSDLDisplayMode(&closestMatch, &display.desktop_mode);
 # 6e. Patch SDLApplication.cpp:
 #     - Verified libEGL.dll eglSwapInterval(0) (only latches true when EGL_DRAW surface is bound & EGL_TRUE returned,
 #       re-applies on surface change, queries EGL_MIN/MAX_SWAP_INTERVAL & eglGetError)
-#     - ANGLE DXGI IDXGIDevice1::SetMaximumFrameLatency(1) via eglGetProcAddress (with GetProcAddress fallback)
+#     - ANGLE DXGI IDXGIDevice1::SetMaximumFrameLatency(3) via eglGetProcAddress (with GetProcAddress fallback)
 #     - Validate CREATE_WAITABLE_TIMER_HIGH_RESOLUTION at startup (never fall back to 15.625ms flags=0 timer!)
 #     - Unstick Xbox Guide focus state on SHOWN/EXPOSED/gamepad activity + log state changes
 #     - Lightweight 2s summary log to <USB>:/xbox/xbox_fps_debug.log (zero per-frame disk I/O!)
 $sdlAppCpp = Join-Path $limeRoot "project\src\backend\sdl\SDLApplication.cpp"
 if (Test-Path $sdlAppCpp) {
     $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
-    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V11")) {
+    if ($sdlAppText.Contains("PSYCH_UWP_QPC_120") -and -not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V12")) {
         if (Test-Path (Join-Path $limeRoot ".git")) {
             & git -C $limeRoot checkout -- "project/src/backend/sdl/SDLApplication.cpp"
-            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V11 patch"
+            Write-Host "[Reset] Restored clean SDLApplication.cpp from git before applying V12 patch"
             $sdlAppText = [System.IO.File]::ReadAllText($sdlAppCpp)
         }
     }
-    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V11")) {
+    if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V12")) {
         $winrtHeaderInject = @'
 #include <system/System.h>
 #ifdef HX_WINRT
@@ -2421,7 +2421,7 @@ static void WINRT_ConfigureAngleSwapChain()
 					IUnknown* unk = reinterpret_cast<IUnknown*> (d3dDevPtr);
 					IDXGIDevice1* dxgiDev1 = nullptr;
 					if (SUCCEEDED (unk->QueryInterface (__uuidof (IDXGIDevice1), (void**)&dxgiDev1)) && dxgiDev1 != nullptr) {
-						if (SUCCEEDED (dxgiDev1->SetMaximumFrameLatency (1))) {
+						if (SUCCEEDED (dxgiDev1->SetMaximumFrameLatency (3))) {
 							g_winrtDxgiLatencyApplied = true;
 						}
 						dxgiDev1->Release ();
@@ -2478,7 +2478,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 	}
 }
 #endif
-/* PSYCH_UWP_QPC_120_V11 */
+/* PSYCH_UWP_QPC_120_V12 */
 '@
         if (-not $sdlAppText.Contains("#include <system/System.h>")) {
             throw "[Patch Failed] Could not find #include <system/System.h> in $sdlAppCpp"
@@ -2590,7 +2590,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 				return active;
 			}
 
-			/* Enforce swapInterval=0 & IDXGIDevice1 MaxFrameLatency=1 for clean 60/120 FPS pacing */
+			/* Enforce swapInterval=0 & IDXGIDevice1 MaxFrameLatency=3 for clean 60/120 FPS pacing */
 			WINRT_ConfigureAngleSwapChain ();
 
 			if (g_winrtDesiredHz > 0 && !g_winrtGuideOverlayOpen &&
@@ -2809,11 +2809,11 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
             throw "[Patch Failed] Could not patch SDLApplication::Update in $sdlAppCpp"
         }
         $sdlAppText = $newSdlAppText
-        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V11") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain")) {
-            throw "[Patch Failed] Incomplete V11 injection in $sdlAppCpp"
+        if (-not $sdlAppText.Contains("PSYCH_UWP_QPC_120_V12") -or -not $sdlAppText.Contains("WINRT_ConfigureAngleSwapChain")) {
+            throw "[Patch Failed] Incomplete V12 injection in $sdlAppCpp"
         }
         [System.IO.File]::WriteAllText($sdlAppCpp, $sdlAppText, [System.Text.UTF8Encoding]::new($false))
-        Write-Host "[Patched] $sdlAppCpp -> V11 verified eglSwapInterval(0) + ANGLE latency=1 + anti-burst QPC + async xbox_fps_debug.log"
+        Write-Host "[Patched] $sdlAppCpp -> V12 verified eglSwapInterval(0) + ANGLE latency=3 + anti-burst QPC + async xbox_fps_debug.log"
     }
 }
 
