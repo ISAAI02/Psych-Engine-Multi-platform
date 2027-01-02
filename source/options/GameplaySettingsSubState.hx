@@ -70,7 +70,7 @@ class GameplaySettingsSubState extends BaseOptionsMenu
 		addOption(option);
 
 		var option:Option = new Option('Trigger Haptics Intensity',
-			'Adjusts LT/RT trigger vibration strength (0.0 = off, 1.0 = max; default 0.75).',
+			'Adjusts LT/RT trigger vibration strength (0.0 = off, 1.0 = max; default 0.60).',
 			'hapticsIntensity',
 			FLOAT);
 		option.scrollSpeed = 0.6;

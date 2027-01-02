@@ -2,6 +2,9 @@ package mobile.backend;
 
 import flixel.math.FlxMath;
 import flixel.tweens.FlxTween;
+#if winrt
+import flixel.input.gamepad.FlxGamepadInputID;
+#end
 import backend.ClientPrefs;
 #if FEATURE_HAPTICS
 import extension.haptics.Haptic;
@@ -302,6 +305,66 @@ class HapticUtil
 	static var _queuedNoteHits:Int = 0;
 	static var _holdTimer:Float = 0.0;
 	static var _initialized:Bool = false;
+	#if winrt
+	static final TRIGGER_NOTE_KEYS:Array<String> = ['note_left', 'note_down', 'note_up', 'note_right'];
+	#end
+
+	/**
+	 * On Xbox UWP, trigger motors (LT/RT) may only vibrate during gameplay note hits/misses
+	 * when all 4 Controls -> Notes gamepad lanes are bound strictly to LT, RT, LB, and RB
+	 * (all 4 used together, no D-Pad/face buttons/sticks). Grip (back/bottom) motors are never restricted.
+	 */
+	public static function areAllNoteControlsOnTriggersAndBumpers():Bool
+	{
+		#if winrt
+		if (ClientPrefs.gamepadBinds == null)
+			return false;
+
+		var hasLT:Bool = false;
+		var hasRT:Bool = false;
+		var hasLB:Bool = false;
+		var hasRB:Bool = false;
+
+		for (key in TRIGGER_NOTE_KEYS)
+		{
+			final binds:Array<FlxGamepadInputID> = ClientPrefs.gamepadBinds.get(key);
+			if (binds == null || binds.length == 0)
+				return false;
+
+			var validCount:Int = 0;
+			for (btn in binds)
+			{
+				if (btn == FlxGamepadInputID.NONE)
+					continue;
+
+				switch (btn)
+				{
+					case FlxGamepadInputID.LEFT_TRIGGER, FlxGamepadInputID.LEFT_TRIGGER_BUTTON:
+						hasLT = true;
+						validCount++;
+					case FlxGamepadInputID.RIGHT_TRIGGER, FlxGamepadInputID.RIGHT_TRIGGER_BUTTON:
+						hasRT = true;
+						validCount++;
+					case FlxGamepadInputID.LEFT_SHOULDER:
+						hasLB = true;
+						validCount++;
+					case FlxGamepadInputID.RIGHT_SHOULDER:
+						hasRB = true;
+						validCount++;
+					default:
+						return false;
+				}
+			}
+
+			if (validCount == 0)
+				return false;
+		}
+
+		return hasLT && hasRT && hasLB && hasRB;
+		#else
+		return true;
+		#end
+	}
 
 	public static var hapticsAvailable(get, never):Bool;
 
@@ -392,7 +455,7 @@ class HapticUtil
 		if (!_initialized)
 			init();
 
-		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.hapticsIntensity : 0.75;
+		var rawIntensity:Float = (ClientPrefs.data != null) ? ClientPrefs.data.hapticsIntensity : 0.6;
 		if (ignoreModeFilter && rawIntensity <= 0.0)
 			rawIntensity = 1.0;
 
@@ -451,6 +514,14 @@ class HapticUtil
 	 */
 	public static function flushNoteHits(elapsed:Float, holdingSustain:Bool = false):Void
 	{
+		#if winrt
+		if (!areAllNoteControlsOnTriggersAndBumpers())
+		{
+			_queuedNoteHits = 0;
+			_holdTimer = 0.0;
+			return;
+		}
+		#end
 		if (_queuedNoteHits > 0)
 		{
 			var stackedAmplitude:Float = FlxMath.bound(0.95 + 0.05 * (_queuedNoteHits - 1), 0.0, MAX_VIBRATION_AMPLITUDE);
@@ -494,8 +565,12 @@ class HapticUtil
 		#end
 	}
 
-	public static inline function vibrateMiss():Void
+	public static function vibrateMiss():Void
 	{
+		#if winrt
+		if (!areAllNoteControlsOnTriggersAndBumpers())
+			return;
+		#end
 		vibrate(0.0, 0.06, 0.75, 0.45, false);
 	}
 

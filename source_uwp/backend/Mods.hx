@@ -243,7 +243,7 @@ class Mods
 			!ignoreModFolders.contains(folder.toLowerCase()) && !added.contains(folder))
 			{
 				added.push(folder);
-				list.push([folder, true]); //i like it false by default. -bb //Well, i like it True! -Shadow Mario (2022)
+				list.push([folder, #if winrt false #else true #end]); // Disabled by default on Xbox/UWP so fresh installs boot fast
 				//Shadow Mario (2023): What the fuck was bb thinking
 			}
 		}

@@ -159,10 +159,6 @@ class FPSCounter extends TextField
 		}
 
 		currentFPS = times.length < FlxG.updateFramerate ? times.length : FlxG.updateFramerate;
-		if (ClientPrefs.data.framerate == 120 && currentFPS >= 118)
-			currentFPS = 120;
-		else if (ClientPrefs.data.framerate == 60 && currentFPS == 59)
-			currentFPS = 60;
 		deltaTimeout = 0.0;
 		updateText();
 		return;

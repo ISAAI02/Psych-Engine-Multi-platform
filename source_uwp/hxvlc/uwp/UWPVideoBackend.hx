@@ -75,8 +75,8 @@ static bool g_isXboxConsole = false;
 static double g_qpcFreqInvMs = 0.0;
 static uint8_t g_clipLut[1024]; // indexed by (val + 384), clamped [0..255]
 
-// Async VideoSprite diagnostic logger disabled (set true to re-enable <USB>:/xbox/videosprite_perf.log)
-static constexpr bool kEnableVideoPerfLog = false;
+// Async VideoSprite diagnostic logger enabled (<USB>:/xbox/videosprite_perf.log)
+static constexpr bool kEnableVideoPerfLog = true;
 static HANDLE g_logEvent = nullptr;
 static std::deque<std::string> g_logQueue;
 static std::atomic<bool> g_logWorkerStarted{false};
@@ -458,9 +458,11 @@ public:
 		uint64_t fileSize,
 		const std::wstring& originPath,
 		const wchar_t* mimeType,
-		Microsoft::WRL::ComPtr<IMFByteStream>& outStream)
+		Microsoft::WRL::ComPtr<IMFByteStream>& outStream,
+		StreamingFileByteStream** outRawObj = nullptr)
 	{
 		outStream.Reset();
+		if (outRawObj) *outRawObj = nullptr;
 		if (hFile == INVALID_HANDLE_VALUE || fileSize == 0) return E_INVALIDARG;
 
 		Microsoft::WRL::ComPtr<IMFAttributes> attrs;
@@ -477,8 +479,25 @@ public:
 		StreamingFileByteStream* obj = new (std::nothrow) StreamingFileByteStream(hFile, fileSize, attrs);
 		if (!obj) return E_OUTOFMEMORY;
 
+		if (outRawObj) *outRawObj = obj;
 		outStream.Attach(static_cast<IMFByteStream*>(obj));
 		return S_OK;
+	}
+
+	void GetStats(
+		uint64_t& outReads,
+		uint64_t& outHits,
+		uint64_t& outMisses,
+		uint64_t& outDirect,
+		uint64_t& outSeeks,
+		uint64_t& outBytes) const
+	{
+		outReads = m_readCount.load(std::memory_order_relaxed);
+		outHits = m_bufHits.load(std::memory_order_relaxed);
+		outMisses = m_bufMisses.load(std::memory_order_relaxed);
+		outDirect = m_directReads.load(std::memory_order_relaxed);
+		outSeeks = m_seekCount.load(std::memory_order_relaxed);
+		outBytes = m_totalBytes.load(std::memory_order_relaxed);
 	}
 
 	// IUnknown
@@ -655,6 +674,9 @@ public:
 			return E_INVALIDARG;
 		}
 		if (target > m_size) target = m_size;
+		if (target != m_pos) {
+			m_seekCount.fetch_add(1, std::memory_order_relaxed);
+		}
 		m_pos = target;
 		if (pqwCurrentPosition) *pqwCurrentPosition = (QWORD)m_pos;
 		LeaveCriticalSection(&m_cs);
@@ -815,9 +837,11 @@ private:
 
 		ULONG total = 0;
 		HRESULT hr = S_OK;
+		m_readCount.fetch_add(1, std::memory_order_relaxed);
 		while (total < cb && m_pos < m_size) {
 			// 1) Serve from 512 KB read-ahead buffer if hit
 			if (m_bufLen > 0 && m_pos >= m_bufStart && m_pos < m_bufStart + (uint64_t)m_bufLen) {
+				m_bufHits.fetch_add(1, std::memory_order_relaxed);
 				size_t off = (size_t)(m_pos - m_bufStart);
 				size_t avail = (size_t)m_bufLen - off;
 				size_t want = (size_t)(cb - total);
@@ -831,6 +855,7 @@ private:
 			// 2) Large read bypasses buffer directly into caller memory
 			ULONG rem = cb - total;
 			if ((size_t)rem >= m_buf.size()) {
+				m_directReads.fetch_add(1, std::memory_order_relaxed);
 				uint64_t fileRem = m_size - m_pos;
 				DWORD want = (fileRem < (uint64_t)rem) ? (DWORD)fileRem : (DWORD)rem;
 				if (!EnsureFilePosLocked(m_pos)) {
@@ -850,6 +875,7 @@ private:
 			}
 
 			// 3) Small read / header probe: refill 512 KB aligned down to 64 KB
+			m_bufMisses.fetch_add(1, std::memory_order_relaxed);
 			uint64_t readStart = m_pos & kAlignMask;
 			uint64_t fileRem = m_size - readStart;
 			DWORD toRead = (fileRem < (uint64_t)m_buf.size()) ? (DWORD)fileRem : (DWORD)m_buf.size();
@@ -875,12 +901,21 @@ private:
 			}
 		}
 
+		if (total > 0) {
+			m_totalBytes.fetch_add((uint64_t)total, std::memory_order_relaxed);
+		}
 		*pcbRead = total;
 		LeaveCriticalSection(&m_cs);
 		return hr;
 	}
 
 	std::atomic<LONG> m_refCount{1};
+	std::atomic<uint64_t> m_readCount{0};
+	std::atomic<uint64_t> m_bufHits{0};
+	std::atomic<uint64_t> m_bufMisses{0};
+	std::atomic<uint64_t> m_directReads{0};
+	std::atomic<uint64_t> m_seekCount{0};
+	std::atomic<uint64_t> m_totalBytes{0};
 	CRITICAL_SECTION m_cs;
 	HANDLE m_file = INVALID_HANDLE_VALUE;
 	uint64_t m_size = 0;
@@ -898,9 +933,13 @@ StreamingFileByteStream::ReadWorkCallback StreamingFileByteStream::s_readCallbac
 static bool OpenStreamingFileByteStream(
 	const std::wstring& wpath,
 	Microsoft::WRL::ComPtr<IMFByteStream>& outStream,
-	std::string& outSrcTag)
+	std::string& outSrcTag,
+	StreamingFileByteStream** outStatsPtr = nullptr,
+	uint64_t* outFileSize = nullptr)
 {
 	outStream.Reset();
+	if (outStatsPtr) *outStatsPtr = nullptr;
+	if (outFileSize) *outFileSize = 0;
 	if (!(wpath.size() >= 2 && wpath[1] == L\':\' && wpath.find(L"://") == std::wstring::npos)) {
 		return false;
 	}
@@ -918,11 +957,12 @@ static bool OpenStreamingFileByteStream(
 	}
 
 	const wchar_t* mime = InferVideoMimeType(winPath);
-	HRESULT hr = StreamingFileByteStream::Create(hFile, (uint64_t)li.QuadPart, winPath, mime, outStream);
+	HRESULT hr = StreamingFileByteStream::Create(hFile, (uint64_t)li.QuadPart, winPath, mime, outStream, outStatsPtr);
 	if (FAILED(hr) || !outStream) {
 		CloseHandle(hFile);
 		return false;
 	}
+	if (outFileSize) *outFileSize = (uint64_t)li.QuadPart;
 	outSrcTag = tag;
 	return true;
 }
@@ -1591,11 +1631,15 @@ static void RunSourceReaderWorker(
 
 	Windows::Storage::Streams::IRandomAccessStream^ winrtStream = nullptr;
 	Microsoft::WRL::ComPtr<IMFByteStream> byteStream;
+	StreamingFileByteStream* streamStatsPtr = nullptr;
+	uint64_t streamFileSize = 0;
 	Microsoft::WRL::ComPtr<IMFSourceReader> reader;
 	std::string srcTag = "bytes";
 	std::string modeName = "none";
 	bool usingNv12 = false;
+	bool usedFallbackFromStream = false;
 
+	const ULONGLONG tOpenStream0 = GetTickCount64();
 	bool usedStreamingFile = false;
 	if (hasMemBytes) {
 		try {
@@ -1610,7 +1654,7 @@ static void RunSourceReaderWorker(
 		std::vector<uint8_t>().swap(memBytes);
 	} else {
 		if (wpath.size() >= 2 && wpath[1] == L\':\' && wpath.find(L"://") == std::wstring::npos) {
-			usedStreamingFile = OpenStreamingFileByteStream(wpath, byteStream, srcTag);
+			usedStreamingFile = OpenStreamingFileByteStream(wpath, byteStream, srcTag, &streamStatsPtr, &streamFileSize);
 		}
 		if (!usedStreamingFile) {
 			OpenVideoRandomAccessStream(wpath, winrtStream, srcTag);
@@ -1622,6 +1666,14 @@ static void RunSourceReaderWorker(
 		if (FAILED(MFCreateMFByteStreamOnStreamEx(pUnkStream, &byteStream))) {
 			byteStream.Reset();
 		}
+	}
+	const ULONGLONG openStreamMs = GetTickCount64() - tOpenStream0;
+	if (kEnableVideoPerfLog) {
+		char lbuf[192] = {};
+		snprintf(lbuf, sizeof(lbuf), "OPEN_STREAM src=%s stream=%d ok=%d openStreamMs=%llu size=%llu",
+			srcTag.c_str(), usedStreamingFile ? 1 : 0, byteStream ? 1 : 0,
+			(unsigned long long)openStreamMs, (unsigned long long)streamFileSize);
+		VideoLogLine(self->logId, lbuf, true);
 	}
 
 	bool staleOrClosed = false;
@@ -1638,6 +1690,7 @@ static void RunSourceReaderWorker(
 			LeaveCriticalSection(&self->cs);
 			VideoLogLine(self->logId, "FAILED open_stream", true);
 		}
+		streamStatsPtr = nullptr;
 		byteStream.Reset();
 		winrtStream = nullptr;
 		if (SUCCEEDED(hrCom)) RoUninitialize();
@@ -1645,9 +1698,16 @@ static void RunSourceReaderWorker(
 	}
 
 	// Prefer Hardware D3D11 NV12, automatically fall back to software RGB32/NV12 if needed
+	const ULONGLONG tSr0 = GetTickCount64();
+	ULONGLONG hwMs = 0, swMs = 0;
 	if (!TryCreateSourceReader(byteStream.Get(), true, reader, usingNv12, modeName)) {
+		hwMs = GetTickCount64() - tSr0;
+		const ULONGLONG tSw0 = GetTickCount64();
 		byteStream->SetCurrentPosition(0);
 		TryCreateSourceReader(byteStream.Get(), false, reader, usingNv12, modeName);
+		swMs = GetTickCount64() - tSw0;
+	} else {
+		hwMs = GetTickCount64() - tSr0;
 	}
 
 	// Safety fallback: if a container rejects the custom streaming IMFByteStream, retry via WinRT stream
@@ -1656,6 +1716,8 @@ static void RunSourceReaderWorker(
 		staleOrClosed = (self->closing || self->loadGeneration != gen);
 		LeaveCriticalSection(&self->cs);
 		if (!staleOrClosed) {
+			usedFallbackFromStream = true;
+			streamStatsPtr = nullptr;
 			byteStream.Reset();
 			winrtStream = nullptr;
 			if (OpenVideoRandomAccessStream(wpath, winrtStream, srcTag) && winrtStream != nullptr) {
@@ -1672,6 +1734,14 @@ static void RunSourceReaderWorker(
 		}
 	}
 
+	if (kEnableVideoPerfLog) {
+		char lbuf[192] = {};
+		snprintf(lbuf, sizeof(lbuf), "SR_CREATE mode=%s src=%s hwMs=%llu swMs=%llu fallback=%d",
+			modeName.c_str(), srcTag.c_str(), (unsigned long long)hwMs, (unsigned long long)swMs,
+			usedFallbackFromStream ? 1 : 0);
+		VideoLogLine(self->logId, lbuf, true);
+	}
+
 	if (!reader) {
 		EnterCriticalSection(&self->cs);
 		if (!self->closing && self->loadGeneration == gen) {
@@ -1679,6 +1749,7 @@ static void RunSourceReaderWorker(
 		}
 		LeaveCriticalSection(&self->cs);
 		VideoLogLine(self->logId, "FAILED create_source_reader", true);
+		streamStatsPtr = nullptr;
 		byteStream.Reset();
 		winrtStream = nullptr;
 		if (SUCCEEDED(hrCom)) RoUninitialize();
@@ -1721,6 +1792,7 @@ static void RunSourceReaderWorker(
 	IXAudio2SourceVoice* audioVoice = nullptr;
 	std::vector<uint8_t> audioRing[8];
 	int audioRingIdx = 0;
+	const ULONGLONG tAud0 = GetTickCount64();
 	{
 		Microsoft::WRL::ComPtr<IMFMediaType> reqAud;
 		if (SUCCEEDED(MFCreateMediaType(&reqAud)) && reqAud) {
@@ -1750,6 +1822,12 @@ static void RunSourceReaderWorker(
 				reader->SetStreamSelection((DWORD)MF_SOURCE_READER_FIRST_AUDIO_STREAM, FALSE);
 			}
 		}
+	}
+	if (kEnableVideoPerfLog) {
+		char lbuf[96] = {};
+		snprintf(lbuf, sizeof(lbuf), "AUDIO_INIT hasAudio=%d audMs=%llu",
+			hasAudio ? 1 : 0, (unsigned long long)(GetTickCount64() - tAud0));
+		VideoLogLine(self->logId, lbuf);
 	}
 
 	// Publish opened metadata to Haxe side
@@ -1812,11 +1890,19 @@ static void RunSourceReaderWorker(
 	}
 
 	if (hasInitialSeek && initialSeekMs > 0) {
+		const ULONGLONG tSeek0 = GetTickCount64();
 		PROPVARIANT sv = {};
 		sv.vt = VT_I8;
 		sv.hVal.QuadPart = initialSeekMs * 10000LL;
 		reader->SetCurrentPosition(kGuidNull, sv);
 		self->cachedPosMsAtomic.store(initialSeekMs, std::memory_order_relaxed);
+		if (kEnableVideoPerfLog) {
+			char lbuf[128] = {};
+			snprintf(lbuf, sizeof(lbuf), "INITIAL_SEEK ms=%lld dur=%lldms seekMs=%llu",
+				(long long)initialSeekMs, (long long)durationMs,
+				(unsigned long long)(GetTickCount64() - tSeek0));
+			VideoLogLine(self->logId, lbuf);
+		}
 	}
 
 	// Main deterministic decode loop (ZERO keyframe-skipping MediaPlayer QoS!)
@@ -2117,10 +2203,20 @@ static void RunSourceReaderWorker(
 					self->PublishPumpBuf(outW, outH, swapRB);
 					self->cachedPosMsAtomic.store((int64_t)pendingVideoPtsMs, std::memory_order_relaxed);
 					if (!self->gotFirstFrame.exchange(true, std::memory_order_relaxed)) {
-						char lbuf[160] = {};
-						snprintf(lbuf, sizeof(lbuf), "FIRST_FRAME mode=%s sinceOpen=%llums pos=%lldms",
-							modeName.c_str(), (unsigned long long)(self->openTick > 0 ? GetTickCount64() - self->openTick : 0), (long long)pendingVideoPtsMs);
-						VideoLogLine(self->logId, lbuf);
+						const ULONGLONG nowFf = GetTickCount64();
+						uint64_t sR = 0, sH = 0, sM = 0, sD = 0, sS = 0, sB = 0;
+						if (streamStatsPtr != nullptr) {
+							streamStatsPtr->GetStats(sR, sH, sM, sD, sS, sB);
+						}
+						char lbuf[288] = {};
+						snprintf(lbuf, sizeof(lbuf), "FIRST_FRAME mode=%s src=%s sinceOpen=%llums sinceLoad=%llums pos=%lldms reads=%llu hits=%llu miss=%llu direct=%llu seeks=%llu bytes=%llu",
+							modeName.c_str(), srcTag.c_str(),
+							(unsigned long long)(self->openTick > 0 ? nowFf - self->openTick : 0),
+							(unsigned long long)(self->loadStartTick > 0 ? nowFf - self->loadStartTick : 0),
+							(long long)pendingVideoPtsMs,
+							(unsigned long long)sR, (unsigned long long)sH, (unsigned long long)sM,
+							(unsigned long long)sD, (unsigned long long)sS, (unsigned long long)sB);
+						VideoLogLine(self->logId, lbuf, true);
 					}
 				}
 				pendingVideo.Reset();
@@ -2161,11 +2257,20 @@ static void RunSourceReaderWorker(
 				}
 				lastShowQpc = tConv1;
 				if (!self->gotFirstFrame.exchange(true, std::memory_order_relaxed)) {
-					char lbuf[160] = {};
-					snprintf(lbuf, sizeof(lbuf), "FIRST_FRAME mode=%s sinceOpen=%llums conv=%.2fms pos=%lldms",
-						modeName.c_str(), (unsigned long long)(self->openTick > 0 ? GetTickCount64() - self->openTick : 0),
-						tConv1 - tConv0, (long long)pendingVideoPtsMs);
-					VideoLogLine(self->logId, lbuf);
+					const ULONGLONG nowFf = GetTickCount64();
+					uint64_t sR = 0, sH = 0, sM = 0, sD = 0, sS = 0, sB = 0;
+					if (streamStatsPtr != nullptr) {
+						streamStatsPtr->GetStats(sR, sH, sM, sD, sS, sB);
+					}
+					char lbuf[288] = {};
+					snprintf(lbuf, sizeof(lbuf), "FIRST_FRAME mode=%s src=%s sinceOpen=%llums sinceLoad=%llums conv=%.2fms pos=%lldms reads=%llu hits=%llu miss=%llu direct=%llu seeks=%llu bytes=%llu",
+						modeName.c_str(), srcTag.c_str(),
+						(unsigned long long)(self->openTick > 0 ? nowFf - self->openTick : 0),
+						(unsigned long long)(self->loadStartTick > 0 ? nowFf - self->loadStartTick : 0),
+						tConv1 - tConv0, (long long)pendingVideoPtsMs,
+						(unsigned long long)sR, (unsigned long long)sH, (unsigned long long)sM,
+						(unsigned long long)sD, (unsigned long long)sS, (unsigned long long)sB);
+					VideoLogLine(self->logId, lbuf, true);
 				}
 			}
 			pendingVideo.Reset();
@@ -2207,6 +2312,7 @@ static void RunSourceReaderWorker(
 	pendingVideo.Reset();
 	stageNv12.Reset();
 	reader.Reset();
+	streamStatsPtr = nullptr;
 	byteStream.Reset();
 	winrtStream = nullptr;
 	if (SUCCEEDED(hrCom)) RoUninitialize();
