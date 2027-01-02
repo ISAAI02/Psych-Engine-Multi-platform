@@ -74,7 +74,8 @@ static bool g_isXboxConsole = false;
 static double g_qpcFreqInvMs = 0.0;
 static uint8_t g_clipLut[1024]; // indexed by (val + 384), clamped [0..255]
 
-// Async VideoSprite diagnostic logger -> <USB>:/xbox/videosprite_perf.log (fallback LocalFolder)
+// Async VideoSprite diagnostic logger disabled (set true to re-enable <USB>:/xbox/videosprite_perf.log)
+static constexpr bool kEnableVideoPerfLog = false;
 static HANDLE g_logEvent = nullptr;
 static std::deque<std::string> g_logQueue;
 static std::atomic<bool> g_logWorkerStarted{false};
@@ -307,7 +308,7 @@ static void EnsureLogWorker()
 
 static void VideoLogLine(int slotId, const char* msg, bool flushSoon = false)
 {
-	if (!msg) return;
+	if (!kEnableVideoPerfLog || !msg) return;
 	EnsureLogWorker();
 	const ULONGLONG relMs = GetTickCount64() - g_logStartTick;
 	char prefix[48] = {};
@@ -2003,7 +2004,7 @@ class UWPVideoBackend
 		if (slot->stallPausedAtomic.load(std::memory_order_acquire) && slot->wakeEvent != nullptr) SetEvent(slot->wakeEvent);
 		slot->wantSwapRB.store(swapRB, std::memory_order_relaxed);
 		if (!slot->hasNewFrameAtomic.load(std::memory_order_acquire)) {
-			if (slot->isPlayingAtomic.load(std::memory_order_relaxed)) {
+			if (hxvlc_uwp_native::kEnableVideoPerfLog && slot->isPlayingAtomic.load(std::memory_order_relaxed)) {
 				ULONGLONG nowP = GetTickCount64();
 				ULONGLONG prevP = slot->lastPullTick.load(std::memory_order_relaxed);
 				ULONGLONG prevLog = slot->lastPullGapLogTick.load(std::memory_order_relaxed);
