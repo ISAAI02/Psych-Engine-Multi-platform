@@ -2514,7 +2514,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 						statWaitMsSum / (double)statFrames,
 						statUpdMsSum / (double)statFrames, statUpdMsMax,
 						statRenMsSum / (double)statFrames, statRenMsMax,
-						framePeriod, WINRT_TargetRefreshRateHz, WINRT_ActiveRefreshRateHz, WINRT_ConfirmedHdmiHz,
+						framePeriod, WINRT_TargetRefreshRateHz, WINRT_ActiveRefreshRateHz, WINRT_GetConfirmedHdmiHz (),
 						g_winrtWaitTimer ? 1 : 0, g_winrtSwapZeroOk, g_winrtLastEglErr,
 						SDL_GL_GetSwapInterval (), g_winrtMinSwapInt, g_winrtMaxSwapInt, (unsigned long)g_winrtDxgiLatHr
 					);
@@ -2619,7 +2619,7 @@ static inline void WINRT_TrackEventForGuideState (const SDL_Event *ev)
 					statWaitMsSum / (double)statFrames,
 					statUpdMsSum / (double)statFrames, statUpdMsMax,
 					statRenMsSum / (double)statFrames, statRenMsMax,
-					framePeriod, WINRT_TargetRefreshRateHz, WINRT_ActiveRefreshRateHz, WINRT_ConfirmedHdmiHz,
+					framePeriod, WINRT_TargetRefreshRateHz, WINRT_ActiveRefreshRateHz, WINRT_GetConfirmedHdmiHz (),
 					g_winrtWaitTimer ? 1 : 0, g_winrtSwapZeroOk, g_winrtLastEglErr,
 					SDL_GL_GetSwapInterval (), g_winrtMinSwapInt, g_winrtMaxSwapInt, (unsigned long)g_winrtDxgiLatHr
 				);
